@@ -75,6 +75,9 @@ class MainActivity : Activity() {
             }, 8)
         }
         ui.add(content, checks, 12)
+        ui.add(content, ui.button("Обновления из GitHub") {
+            startActivity(Intent(this, UpdateActivity::class.java))
+        }, 12)
         showSession(CaptureService.isActive)
     }
 
