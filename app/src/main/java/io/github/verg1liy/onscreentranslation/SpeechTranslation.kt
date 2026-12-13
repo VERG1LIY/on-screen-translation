@@ -15,6 +15,8 @@ import java.util.UUID
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SSLException
 
 internal class SpeechTranslation(
     private val settings: TranslationSettings,
@@ -27,7 +29,7 @@ internal class SpeechTranslation(
         { task -> Thread(task, "speech-translation") },
         ThreadPoolExecutor.DiscardOldestPolicy()
     )
-    private val client = ModelClient()
+    private val client = ModelClient(settings.lan)
     private val fragment = SpeechFragment(::enqueue)
     @Volatile private var closed = false
 
@@ -43,6 +45,12 @@ internal class SpeechTranslation(
 
     private fun enqueue(samples: ShortArray) {
         worker.execute {
+            val pc = settings.lan
+            if (pc != null) {
+                val caption = request("на ПК") { client.translateOnPc(pc.endpoint, samples) }
+                if (!caption.isNullOrBlank()) show(caption)
+                return@execute
+            }
             val recognized = request("распознавания") { client.transcribe(settings.speech, samples) }
             if (recognized.isNullOrBlank() || closed) return@execute
             val translated = request("перевода") { client.translate(settings.translation, recognized) }
@@ -54,6 +62,9 @@ internal class SpeechTranslation(
         load()
     } catch (error: ModelHttpException) {
         show("Сервер $stage вернул HTTP ${error.status}. Проверьте настройки моделей.")
+        null
+    } catch (_: SSLException) {
+        show("Не удалось проверить защищённое подключение. Для ПК получите новый код подключения.")
         null
     } catch (_: IOException) {
         show("Нет ответа от сервера $stage. Проверьте адрес и подключение.")
@@ -113,7 +124,8 @@ private class SpeechFragment(private val send: (ShortArray) -> Unit) {
 
 private class ModelHttpException(val status: Int) : IOException()
 
-private class ModelClient {
+private class ModelClient(lan: LanConnection?) {
+    private val pcSockets = lan?.socketFactory()
     private val lock = Any()
     private var active: HttpURLConnection? = null
     private var closed = false
@@ -124,6 +136,12 @@ private class ModelClient {
             active
         }
         connection?.disconnect()
+    }
+
+    fun translateOnPc(endpoint: ModelEndpoint, samples: ShortArray): String {
+        val audio = wav(samples)
+        val reply = post(endpoint, "audio/wav", audio.size, paired = true) { it.write(audio) }
+        return reply.opt("text") as? String ?: throw JSONException("Missing caption")
     }
 
     fun transcribe(endpoint: ModelEndpoint, samples: ShortArray): String {
@@ -167,6 +185,7 @@ private class ModelClient {
         endpoint: ModelEndpoint,
         contentType: String,
         length: Int,
+        paired: Boolean = false,
         write: (OutputStream) -> Unit
     ): JSONObject {
         val connection = synchronized(lock) {
@@ -174,6 +193,9 @@ private class ModelClient {
             (URL(endpoint.address).openConnection() as HttpURLConnection).also { active = it }
         }
         try {
+            if (paired) {
+                (connection as HttpsURLConnection).sslSocketFactory = requireNotNull(pcSockets)
+            }
             connection.requestMethod = "POST"
             connection.instanceFollowRedirects = false
             connection.useCaches = false

@@ -103,7 +103,7 @@ class MainActivity : Activity() {
         }
         if (translate) {
             val settings = TranslationSettings.read(this)
-            if (!settings.speech.isValid() || !settings.translation.isValid()) {
+            if (!settings.isValid()) {
                 toast("Укажите серверы и имена моделей для распознавания и перевода.")
                 openModelSettings()
                 return

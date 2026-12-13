@@ -29,9 +29,15 @@ internal data class ModelEndpoint(val address: String, val model: String, val ke
     }
 }
 
-internal data class TranslationSettings(val speech: ModelEndpoint, val translation: ModelEndpoint) {
+internal data class TranslationSettings(
+    val speech: ModelEndpoint,
+    val translation: ModelEndpoint,
+    val lan: LanConnection? = null
+) {
+    fun isValid(): Boolean = lan != null || (speech.isValid() && translation.isValid())
     fun save(context: Context) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .remove("lan_code")
             .putString("speech_address", speech.address)
             .putString("speech_model", speech.model)
             .putString("speech_key", speech.key)
@@ -44,6 +50,12 @@ internal data class TranslationSettings(val speech: ModelEndpoint, val translati
     companion object {
         private const val PREFS = "translation_models"
 
+        fun saveLan(context: Context, code: String) {
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                .putString("lan_code", code)
+                .apply()
+        }
+
         fun read(context: Context): TranslationSettings {
             val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             fun endpoint(prefix: String) = ModelEndpoint(
@@ -51,7 +63,8 @@ internal data class TranslationSettings(val speech: ModelEndpoint, val translati
                 prefs.getString("${prefix}_model", "").orEmpty(),
                 prefs.getString("${prefix}_key", "").orEmpty()
             )
-            return TranslationSettings(endpoint("speech"), endpoint("translation"))
+            val lan = LanConnection.parse(prefs.getString("lan_code", "").orEmpty())
+            return TranslationSettings(endpoint("speech"), endpoint("translation"), lan)
         }
     }
 }
@@ -85,7 +98,26 @@ class ModelSettingsActivity : Activity() {
             }
         }
 
-        label("Модели перевода", 24f)
+        label("Перевод через ПК по Wi-Fi", 24f)
+        if (saved.lan != null) label("ПК привязан. Можно начать перевод.", 16f)
+        val secret = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        val pairing = field(R.id.lan_code, "Код подключения с ПК", "", secret, "OST1.…")
+        content.addView(Button(this).apply {
+            text = "Подключить ПК"
+            isAllCaps = false
+            setOnClickListener {
+                val code = pairing.text.toString().trim()
+                if (LanConnection.parse(code) == null) {
+                    pairing.error = "Вставьте полный код из окна сервера на ПК"
+                    pairing.requestFocus()
+                } else {
+                    TranslationSettings.saveLan(this@ModelSettingsActivity, code)
+                    finish()
+                }
+            }
+        })
+
+        label("Собственные серверы моделей", 20f)
         label(
             "Укажите адреса OpenAI-совместимых серверов. " +
                 "Первый получает фрагменты звука, второй — распознанный текст. " +
@@ -93,7 +125,6 @@ class ModelSettingsActivity : Activity() {
             16f
         )
         val uri = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
-        val secret = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
         val speechAddress = field(R.id.speech_address, "URL распознавания", saved.speech.address, uri, "…/v1/audio/transcriptions")
         val speechModel = field(R.id.speech_model, "Модель распознавания", saved.speech.model, InputType.TYPE_CLASS_TEXT)
         val speechKey = field(R.id.speech_key, "Ключ распознавания (если нужен)", saved.speech.key, secret)

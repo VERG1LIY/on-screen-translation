@@ -108,7 +108,7 @@ class CaptureService : Service() {
         mediaProjection.registerCallback(projectionCallback, main)
         val translation = if (translate) {
             val settings = TranslationSettings.read(this)
-            check(settings.speech.isValid() && settings.translation.isValid()) { "Invalid model settings" }
+            check(settings.isValid()) { "Invalid model settings" }
             SpeechTranslation(settings, main) { text -> overlay?.update(text) }.also { translator = it }
         } else null
         overlay?.update(if (translate) "Включите видео с английской речью." else "Включите видео. Ожидание звука…")
