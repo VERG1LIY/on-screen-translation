@@ -8,6 +8,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
+import android.content.res.Configuration
 import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
 import android.media.AudioFormat
@@ -74,6 +75,11 @@ class CaptureService : Service() {
             fail(error)
         }
         return START_NOT_STICKY
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        overlay?.refreshBounds()
     }
 
     private fun buildNotification(title: String): Notification {
@@ -178,8 +184,23 @@ class CaptureService : Service() {
         private const val CHANNEL_ID = "translation_session"
         private const val NOTIFICATION_ID = 101
 
+        private val sessionObservers = mutableSetOf<(Boolean) -> Unit>()
+
         var isActive = false
-            private set
+            private set(value) {
+                if (field == value) return
+                field = value
+                sessionObservers.toList().forEach { it(value) }
+            }
+
+        internal fun observeSession(observer: (Boolean) -> Unit) {
+            sessionObservers.add(observer)
+            observer(isActive)
+        }
+
+        internal fun removeSessionObserver(observer: (Boolean) -> Unit) {
+            sessionObservers.remove(observer)
+        }
     }
 }
 

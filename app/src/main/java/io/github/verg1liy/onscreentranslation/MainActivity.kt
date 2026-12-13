@@ -9,70 +9,107 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
-import android.view.ViewGroup
 import android.widget.Button
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
+import android.view.View
 import android.widget.Toast
 
 class MainActivity : Activity() {
     private val preferences by lazy { getSharedPreferences(OverlayWindow.PREFS, MODE_PRIVATE) }
     private var translateCapture = false
 
+    private val windowSliders = mutableMapOf<String, SeekBar>()
+    private val windowObserver = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        windowSliders[key]?.let { slider -> slider.progress = preferences.getInt(key, slider.progress) }
+    }
+    private lateinit var modelStatus: TextView
+    private lateinit var sessionStatus: TextView
+    private lateinit var start: Button
+    private lateinit var stop: Button
+    private val sessionObserver: (Boolean) -> Unit = ::showSession
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         translateCapture = savedInstanceState?.getBoolean(CaptureService.TRANSLATE) ?: false
 
-        val content = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            val padding = (24 * resources.displayMetrics.density).toInt()
-            setPadding(padding, padding, padding, padding)
-        }
-        fun label(value: String, size: Float) = TextView(this).apply {
-            text = value
-            textSize = size
-            content.addView(this)
-        }
-        fun button(value: String, action: () -> Unit) = Button(this).apply {
-            text = value
-            isAllCaps = false
-            setOnClickListener { action() }
-            content.addView(this)
-        }
+        val ui = AppUi(this)
+        val content = ui.page()
+        ui.add(content, ui.text("Перевод поверх видео", 30f, bold = true))
+        ui.add(content, ui.text("Английская речь → русские субтитры", 16f, Palette.muted), 4)
 
-        label("Перевод поверх видео", 26f)
-        label("Переводит английскую речь из видео на русский с помощью ваших моделей.", 16f)
-        button("Переводить речь из видео") { startCapture(translate = true) }
-        button("Настроить модели") { openModelSettings() }
-        button("Проверить захват звука") { startCapture(translate = false) }
-        button("Показать демо субтитров") {
+        val session = ui.card()
+        sessionStatus = ui.text("Перевод выключен", 19f, bold = true)
+        ui.add(session, sessionStatus)
+        modelStatus = ui.text("", 14f, Palette.muted)
+        ui.add(session, modelStatus, 5)
+        start = ui.button("Переводить речь из видео", primary = true) { startCapture(translate = true) }
+        ui.add(session, start, 14)
+        stop = ui.button("Остановить сеанс", primary = true) {
+            stopService(Intent(this, CaptureService::class.java))
+        }
+        ui.add(session, stop, 14)
+        ui.add(session, ui.button("Настроить модели") { openModelSettings() }, 8)
+        ui.add(content, session, 20)
+
+        val appearance = ui.card()
+        ui.add(appearance, ui.text("Плавающее окно", 19f, bold = true))
+        ui.add(appearance, ui.text("В окне тяните за заголовок, чтобы переместить его, или за ↘, чтобы изменить размер.", 14f, Palette.muted), 5)
+        slider(ui, appearance, "Ширина", OverlayWindow.WIDTH, OverlayWindow.MIN_WIDTH, OverlayWindow.MAX_WIDTH, OverlayWindow.DEFAULT_WIDTH)
+        slider(ui, appearance, "Высота", OverlayWindow.HEIGHT, OverlayWindow.MIN_HEIGHT, OverlayWindow.MAX_HEIGHT, OverlayWindow.DEFAULT_HEIGHT)
+        slider(ui, appearance, "Непрозрачность фона", OverlayWindow.OPACITY, 20, 100, 86)
+        ui.add(content, appearance, 12)
+
+        val checks = ui.card()
+        ui.add(checks, ui.text("Проверка", 19f, bold = true))
+        ui.add(checks, ui.button("Показать демо субтитров") {
             if (canShowOverlay()) {
                 startForegroundService(Intent(this, CaptureService::class.java).setAction(CaptureService.DEMO))
             }
-        }
-        button("Остановить") { stopService(Intent(this, CaptureService::class.java)) }
+        }, 12)
+        ui.add(checks, ui.button("Проверить захват звука") { startCapture(translate = false) }, 8)
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-            button("Разрешить уведомление с кнопкой остановки") {
+            ui.add(checks, ui.button("Разрешить уведомление об остановке") {
                 requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQUEST_NOTIFICATION)
-            }
+            }, 8)
         }
-
-        slider(content, "Ширина окна", OverlayWindow.WIDTH, 45, 98, 86)
-        slider(content, "Непрозрачность фона", OverlayWindow.OPACITY, 20, 100, 86)
-        label("Перетащите окно за его заголовок. Остановить сеанс можно также кнопкой «Закрыть» в окне.", 16f)
-        setContentView(ScrollView(this).apply {
-            addView(content, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        })
+        ui.add(content, checks, 12)
+        showSession(CaptureService.isActive)
     }
 
-    private fun slider(content: LinearLayout, title: String, key: String, min: Int, max: Int, initial: Int) {
-        val label = TextView(this)
+    override fun onResume() {
+        super.onResume()
+        val settings = TranslationSettings.read(this)
+        modelStatus.text = when {
+            settings.lan != null -> "ПК по Wi-Fi · привязка сохранена"
+            settings.isValid() -> "Собственные серверы · настроены"
+            else -> "Сначала настройте подключение к моделям"
+        }
+        windowSliders.forEach { (key, slider) -> slider.progress = preferences.getInt(key, slider.progress) }
+        preferences.registerOnSharedPreferenceChangeListener(windowObserver)
+        CaptureService.observeSession(sessionObserver)
+    }
+
+    override fun onPause() {
+        preferences.unregisterOnSharedPreferenceChangeListener(windowObserver)
+        CaptureService.removeSessionObserver(sessionObserver)
+        super.onPause()
+    }
+
+    private fun showSession(active: Boolean) {
+        sessionStatus.text = if (active) "Сеанс запущен" else "Перевод выключен"
+        sessionStatus.setTextColor(if (active) Palette.accent else Palette.ink)
+        start.visibility = if (active) View.GONE else View.VISIBLE
+        stop.visibility = if (active) View.VISIBLE else View.GONE
+    }
+
+    private fun slider(ui: AppUi, content: LinearLayout, title: String, key: String, min: Int, max: Int, initial: Int) {
+        val label = ui.text("", 14f)
         val current = preferences.getInt(key, initial)
         label.text = "$title · $current%"
-        content.addView(label)
-        content.addView(SeekBar(this).apply {
+        ui.add(content, label, 11)
+        val slider = SeekBar(this).apply {
             contentDescription = title
             this.min = min
             this.max = max
@@ -86,7 +123,9 @@ class MainActivity : Activity() {
                 override fun onStartTrackingTouch(view: SeekBar) = Unit
                 override fun onStopTrackingTouch(view: SeekBar) = Unit
             })
-        })
+        }
+        windowSliders[key] = slider
+        ui.add(content, slider)
     }
 
     private fun canShowOverlay(): Boolean {

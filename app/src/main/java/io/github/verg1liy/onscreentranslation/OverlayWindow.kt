@@ -4,45 +4,50 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.text.TextUtils
 import android.text.method.ScrollingMovementMethod
 import android.util.DisplayMetrics
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.View
+import android.view.ViewConfiguration
 import android.view.WindowManager
-import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
-class OverlayWindow(context: Context, title: String, scrollCaption: Boolean, stop: () -> Unit) {
+class OverlayWindow(private val context: Context, title: String, scrollCaption: Boolean, stop: () -> Unit) {
     private val windowManager = context.getSystemService(WindowManager::class.java)
     private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-    private val density = context.resources.displayMetrics.density
-    private val background = GradientDrawable().apply { cornerRadius = dp(15).toFloat() }
+    private val background = GradientDrawable().apply { cornerRadius = context.dp(18).toFloat() }
     private val panel = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
         background = this@OverlayWindow.background
-        setPadding(dp(13), dp(3), dp(9), dp(11))
+        setPadding(context.dp(12), 0, context.dp(4), 0)
     }
     private val grip = TextView(context).apply {
         text = title
-        textSize = 14f
-        setTextColor(Color.rgb(179, 220, 245))
+        textSize = 13f
+        setTextColor(Palette.accent)
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         gravity = Gravity.CENTER_VERTICAL
+        isSingleLine = true
+        ellipsize = TextUtils.TruncateAt.END
     }
     private val caption = TextView(context).apply {
-        textSize = 17f
-        setTextColor(Color.WHITE)
-        minLines = 2
+        textSize = 18f
+        setTextColor(Palette.ink)
+        setPadding(context.dp(2), 0, context.dp(8), 0)
         if (scrollCaption) {
-            maxHeight = dp(160)
             movementMethod = ScrollingMovementMethod.getInstance()
-        } else {
-            maxLines = 4
+            isVerticalScrollBarEnabled = true
         }
     }
     private val params = WindowManager.LayoutParams(
-        0, WindowManager.LayoutParams.WRAP_CONTENT,
+        0, 0,
         WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
         WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
         PixelFormat.TRANSLUCENT
@@ -50,50 +55,66 @@ class OverlayWindow(context: Context, title: String, scrollCaption: Boolean, sto
         gravity = Gravity.TOP or Gravity.LEFT
     }
     private val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-        if (key == WIDTH || key == OPACITY) {
-            applyStyle()
-            if (attached) windowManager.updateViewLayout(panel, params)
-        }
+        if (key == WIDTH || key == HEIGHT || key == OPACITY) refreshBounds()
     }
     private var attached = false
 
     init {
         val header = LinearLayout(context).apply {
             gravity = Gravity.CENTER_VERTICAL
-            addView(grip, LinearLayout.LayoutParams(0, dp(46), 1f))
-            addView(Button(context).apply {
-                text = "Закрыть"
-                isAllCaps = false
+            addView(grip, LinearLayout.LayoutParams(0, context.dp(44), 1f))
+            addView(control("×", "Закрыть окно").apply {
                 setOnClickListener { stop() }
-            })
+            }, LinearLayout.LayoutParams(context.dp(48), context.dp(44)))
         }
         panel.addView(header)
-        panel.addView(caption)
-        panel.addOnLayoutChangeListener { _, _, top, _, bottom, _, oldTop, _, oldBottom ->
-            if (attached && bottom - top != oldBottom - oldTop) {
-                val oldY = params.y
-                clampPosition()
-                if (params.y != oldY) windowManager.updateViewLayout(panel, params)
+        panel.addView(caption, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+        val resize = control("↘", "Изменить размер окна").apply {
+            setOnClickListener {
+                val expanded = prefs.getInt(HEIGHT, DEFAULT_HEIGHT) < 40
+                prefs.edit().putInt(WIDTH, if (expanded) 90 else DEFAULT_WIDTH)
+                    .putInt(HEIGHT, if (expanded) 42 else DEFAULT_HEIGHT).apply()
             }
         }
-        configureDrag()
+        panel.addView(resize, LinearLayout.LayoutParams(context.dp(48), context.dp(38)).apply {
+            gravity = Gravity.END
+        })
+        trackGesture(grip, resizing = false)
+        trackGesture(resize, resizing = true)
+    }
+
+    private fun control(symbol: String, label: String) = TextView(context).apply {
+        text = symbol
+        contentDescription = label
+        textSize = 24f
+        gravity = Gravity.CENTER
+        setTextColor(Palette.muted)
     }
 
     fun show() {
-        val metrics = displayMetrics()
-        applyStyle()
-        params.x = prefs.getInt("x", (metrics.widthPixels - params.width) / 2)
-        params.y = prefs.getInt("y", metrics.heightPixels * 2 / 3)
-        clampPosition()
+        val bounds = displayMetrics()
+        applySize(bounds)
+        params.x = prefs.getInt("x", (bounds.widthPixels - params.width) / 2)
+        params.y = prefs.getInt("y", bounds.heightPixels * 2 / 3)
+        clampPosition(bounds)
         windowManager.addView(panel, params)
         attached = true
         prefs.registerOnSharedPreferenceChangeListener(listener)
     }
 
+    fun refreshBounds() {
+        val bounds = displayMetrics()
+        applySize(bounds)
+        clampPosition(bounds)
+        if (attached) windowManager.updateViewLayout(panel, params)
+    }
+
     fun update(text: String) {
-        if (caption.text == text) return
+        val prior = caption.text.toString()
+        if (prior == text) return
+        val oldScroll = caption.scrollY
         caption.text = text
-        caption.scrollTo(0, 0)
+        caption.scrollTo(0, if (text.startsWith(prior)) oldScroll else 0)
     }
 
     fun close() {
@@ -104,30 +125,56 @@ class OverlayWindow(context: Context, title: String, scrollCaption: Boolean, sto
         }
     }
 
-    private fun configureDrag() {
+    private fun trackGesture(control: View, resizing: Boolean) {
+        val slop = ViewConfiguration.get(context).scaledTouchSlop
         var downX = 0f
         var downY = 0f
-        var startX = 0
-        var startY = 0
-        grip.setOnTouchListener { view, event ->
+        var initialX = 0
+        var initialY = 0
+        var initialWidth = 0
+        var initialHeight = 0
+        var moved = false
+        control.setOnTouchListener { view, event ->
+            val bounds = displayMetrics()
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     downX = event.rawX
                     downY = event.rawY
-                    startX = params.x
-                    startY = params.y
+                    initialX = params.x
+                    initialY = params.y
+                    initialWidth = params.width
+                    initialHeight = params.height
+                    moved = false
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    params.x = startX + (event.rawX - downX).toInt()
-                    params.y = startY + (event.rawY - downY).toInt()
-                    clampPosition()
-                    windowManager.updateViewLayout(panel, params)
+                    val dx = (event.rawX - downX).roundToInt()
+                    val dy = (event.rawY - downY).roundToInt()
+                    if (moved || abs(dx) > slop || abs(dy) > slop) {
+                        moved = true
+                        if (resizing) {
+                            params.width = widthOf(initialWidth + dx, bounds)
+                            params.height = heightOf(initialHeight + dy, bounds)
+                        } else {
+                            params.x = initialX + dx
+                            params.y = initialY + dy
+                        }
+                        clampPosition(bounds)
+                        windowManager.updateViewLayout(panel, params)
+                    }
                     true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    prefs.edit().putInt("x", params.x).putInt("y", params.y).apply()
-                    if (event.actionMasked == MotionEvent.ACTION_UP) view.performClick()
+                    if (moved) {
+                        prefs.edit().putInt("x", params.x).putInt("y", params.y).apply {
+                            if (resizing) {
+                                putInt(WIDTH, (params.width * 100f / bounds.widthPixels).roundToInt().coerceIn(MIN_WIDTH, MAX_WIDTH))
+                                putInt(HEIGHT, (params.height * 100f / bounds.heightPixels).roundToInt().coerceIn(MIN_HEIGHT, MAX_HEIGHT))
+                            }
+                        }.apply()
+                    } else if (resizing && event.actionMasked == MotionEvent.ACTION_UP) {
+                        view.performClick()
+                    }
                     true
                 }
                 else -> false
@@ -135,26 +182,44 @@ class OverlayWindow(context: Context, title: String, scrollCaption: Boolean, sto
         }
     }
 
-    private fun applyStyle() {
-        params.width = displayMetrics().widthPixels * prefs.getInt(WIDTH, 86) / 100
-        val alpha = prefs.getInt(OPACITY, 86) * 255 / 100
-        background.setColor(Color.argb(alpha, 19, 26, 38))
-        clampPosition()
+    private fun applySize(bounds: DisplayMetrics) {
+        params.width = widthOf(bounds.widthPixels * prefs.getInt(WIDTH, DEFAULT_WIDTH) / 100, bounds)
+        params.height = heightOf(bounds.heightPixels * prefs.getInt(HEIGHT, DEFAULT_HEIGHT) / 100, bounds)
+        val alpha = prefs.getInt(OPACITY, 86).coerceIn(20, 100) * 255 / 100
+        background.setColor(Color.argb(alpha, 19, 28, 44))
+        background.setStroke(context.dp(1), Color.argb(alpha / 2, 168, 193, 223))
     }
 
-    private fun clampPosition() {
-        val metrics = displayMetrics()
-        params.x = params.x.coerceIn(0, (metrics.widthPixels - params.width).coerceAtLeast(0))
-        params.y = params.y.coerceIn(0, (metrics.heightPixels - panel.height.coerceAtLeast(dp(125))).coerceAtLeast(0))
+    private fun widthOf(pixels: Int, bounds: DisplayMetrics): Int {
+        val max = bounds.widthPixels * MAX_WIDTH / 100
+        val min = maxOf(context.dp(168), bounds.widthPixels * MIN_WIDTH / 100).coerceAtMost(max)
+        return pixels.coerceIn(min, max)
+    }
+
+    private fun heightOf(pixels: Int, bounds: DisplayMetrics): Int {
+        val max = bounds.heightPixels * MAX_HEIGHT / 100
+        val min = maxOf(context.dp(126), bounds.heightPixels * MIN_HEIGHT / 100).coerceAtMost(max)
+        return pixels.coerceIn(min, max)
+    }
+
+    private fun clampPosition(bounds: DisplayMetrics) {
+        params.x = params.x.coerceIn(0, (bounds.widthPixels - params.width).coerceAtLeast(0))
+        params.y = params.y.coerceIn(0, (bounds.heightPixels - params.height).coerceAtLeast(0))
     }
 
     @Suppress("DEPRECATION")
     private fun displayMetrics() = DisplayMetrics().also { windowManager.defaultDisplay.getMetrics(it) }
-    private fun dp(value: Int) = (value * density).toInt()
 
     companion object {
         const val PREFS = "overlay"
         const val WIDTH = "width"
+        const val HEIGHT = "height"
         const val OPACITY = "opacity"
+        const val MIN_WIDTH = 36
+        const val MAX_WIDTH = 98
+        const val DEFAULT_WIDTH = 86
+        const val MIN_HEIGHT = 18
+        const val MAX_HEIGHT = 72
+        const val DEFAULT_HEIGHT = 24
     }
 }

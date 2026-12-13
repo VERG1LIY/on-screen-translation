@@ -4,11 +4,10 @@ import android.app.Activity
 import android.content.Context
 import android.os.Bundle
 import android.text.InputType
-import android.widget.Button
+import android.view.View
+import android.content.res.ColorStateList
 import android.widget.EditText
 import android.widget.LinearLayout
-import android.widget.ScrollView
-import android.widget.TextView
 import java.net.URI
 
 internal data class ModelEndpoint(val address: String, val model: String, val key: String) {
@@ -80,107 +79,112 @@ class ModelSettingsActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val saved = TranslationSettings.read(this)
-        val content = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            val padding = (24 * resources.displayMetrics.density).toInt()
-            setPadding(padding, padding, padding, padding)
-        }
+        val ui = AppUi(this)
+        val content = ui.page()
+        ui.add(content, ui.button("‹ Назад") { finish() })
+        ui.add(content, ui.text("Настроить модели", 29f, bold = true), 16)
 
-        fun label(value: String, size: Float): TextView = TextView(this).apply {
-            text = value
-            textSize = size
-            content.addView(this)
-        }
+        val tabs = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        ui.add(content, tabs, 16)
+        val lanCard = ui.card()
+        val apiCard = ui.card()
+        ui.add(content, lanCard, 12)
+        ui.add(content, apiCard, 12)
+        val lanTab = ui.button("ПК по Wi-Fi") { select(lanCard, apiCard, tabs, true) }
+        val apiTab = ui.button("Свои серверы") { select(lanCard, apiCard, tabs, false) }
+        tabs.addView(lanTab, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        tabs.addView(apiTab, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginStart = dp(8)
+        })
 
-        fun field(id: Int, title: String, value: String, type: Int, example: String? = null): EditText {
-            val fieldLabel = label(title, 14f)
+        fun field(parent: LinearLayout, id: Int, title: String, value: String, type: Int, example: String? = null): EditText {
+            val label = ui.text(title, 14f, Palette.muted).apply { labelFor = id }
+            ui.add(parent, label, 12)
             return EditText(this).apply {
                 this.id = id
-                fieldLabel.labelFor = id
                 isSingleLine = true
                 inputType = type
                 hint = example
                 setText(value)
-                content.addView(this)
+                setTextColor(Palette.ink)
+                setHintTextColor(Palette.muted)
+                textSize = 15f
+                minHeight = dp(48)
+                setPadding(dp(12), dp(7), dp(12), dp(7))
+                background = ui.rounded(Palette.canvas, 12, Palette.outline)
+                ui.add(parent, this, 4)
             }
         }
 
-        label("Перевод через ПК по Wi-Fi", 24f)
-        if (saved.lan != null) label("ПК привязан. Можно начать перевод.", 16f)
+        ui.add(lanCard, ui.text("Подключение к компьютеру", 19f, bold = true))
+        ui.add(lanCard, ui.text(
+            if (saved.lan == null) "Запустите сервер на ПК и введите код из его окна." else "Код сохранён. ПК найдётся в домашней сети.",
+            14f, Palette.muted
+        ), 5)
         val secret = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-        val savedIp = saved.lan?.manualIp.orEmpty()
-        val pairing = field(R.id.lan_code, "Код подключения с ПК", "", secret, "OST2.…")
-        val fallback = field(
-            R.id.lan_ip, "Резервный IP ПК (если поиск заблокирован сетью)", savedIp,
-            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI, "Необязательно"
-        )
-        content.addView(Button(this).apply {
-            text = "Подключить ПК"
-            isAllCaps = false
-            setOnClickListener {
-                val ip = fallback.text.toString().trim()
-                if (ip.isNotEmpty() && !LanConnection.isPrivateIpv4(ip)) {
+        val uri = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+        val pairing = field(lanCard, R.id.lan_code, "Код подключения", "", secret, "OST2.…")
+        val fallback = field(lanCard, R.id.lan_ip, "Резервный IP ПК", saved.lan?.manualIp.orEmpty(), uri, "Необязательно")
+        ui.add(lanCard, ui.button("Подключить ПК", primary = true) {
+            val ip = fallback.text.toString().trim()
+            val code = pairing.text.toString().trim().ifEmpty { TranslationSettings.savedLanCode(this) }
+            when {
+                ip.isNotEmpty() && !LanConnection.isPrivateIpv4(ip) -> {
                     fallback.error = "Укажите IPv4 из домашней сети"
                     fallback.requestFocus()
-                    return@setOnClickListener
                 }
-                val code = pairing.text.toString().trim().ifEmpty {
-                    TranslationSettings.savedLanCode(this@ModelSettingsActivity)
-                }
-                if (LanConnection.parse(code, ip) == null) {
+                LanConnection.parse(code, ip) == null -> {
                     pairing.error = "Вставьте полный код из окна сервера на ПК"
                     pairing.requestFocus()
-                } else {
-                    TranslationSettings.saveLan(this@ModelSettingsActivity, code, ip)
+                }
+                else -> {
+                    TranslationSettings.saveLan(this, code, ip)
                     finish()
                 }
             }
-        })
+        }, 16)
 
-        label("Собственные серверы моделей", 20f)
-        label(
-            "Укажите адреса OpenAI-совместимых серверов. " +
-                "Первый получает фрагменты звука, второй — распознанный текст. " +
-                "Можно использовать модели на своём компьютере.",
-            16f
-        )
-        val uri = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
-        val speechAddress = field(R.id.speech_address, "URL распознавания", saved.speech.address, uri, "…/v1/audio/transcriptions")
-        val speechModel = field(R.id.speech_model, "Модель распознавания", saved.speech.model, InputType.TYPE_CLASS_TEXT)
-        val speechKey = field(R.id.speech_key, "Ключ распознавания (если нужен)", saved.speech.key, secret)
-        val translationAddress = field(
-            R.id.translation_address, "URL перевода", saved.translation.address, uri, "…/v1/chat/completions"
-        )
-        val translationModel = field(R.id.translation_model, "Модель перевода", saved.translation.model, InputType.TYPE_CLASS_TEXT)
-        val translationKey = field(R.id.translation_key, "Ключ перевода (если нужен)", saved.translation.key, secret)
-        content.addView(Button(this).apply {
-            text = "Сохранить модели"
-            isAllCaps = false
-            setOnClickListener {
-                val speech = ModelEndpoint(
-                    speechAddress.text.toString().trim(),
-                    speechModel.text.toString().trim(),
-                    speechKey.text.toString().trim()
-                )
-                val translation = ModelEndpoint(
-                    translationAddress.text.toString().trim(),
-                    translationModel.text.toString().trim(),
-                    translationKey.text.toString().trim()
-                )
-                when {
-                    !speech.isValid() -> reportInvalid(speechAddress, speechModel, speechKey, speech)
-                    !translation.isValid() -> reportInvalid(translationAddress, translationModel, translationKey, translation)
-                    else -> {
-                        TranslationSettings(speech, translation).save(this@ModelSettingsActivity)
-                        finish()
-                    }
+        ui.add(apiCard, ui.text("Распознавание речи", 19f, bold = true))
+        val speechAddress = field(apiCard, R.id.speech_address, "URL распознавания", saved.speech.address, uri, "…/v1/audio/transcriptions")
+        val speechModel = field(apiCard, R.id.speech_model, "Модель распознавания", saved.speech.model, InputType.TYPE_CLASS_TEXT)
+        val speechKey = field(apiCard, R.id.speech_key, "Ключ распознавания", saved.speech.key, secret, "Если нужен")
+        ui.add(apiCard, ui.text("Перевод", 19f, bold = true), 20)
+        val translationAddress = field(apiCard, R.id.translation_address, "URL перевода", saved.translation.address, uri, "…/v1/chat/completions")
+        val translationModel = field(apiCard, R.id.translation_model, "Модель перевода", saved.translation.model, InputType.TYPE_CLASS_TEXT)
+        val translationKey = field(apiCard, R.id.translation_key, "Ключ перевода", saved.translation.key, secret, "Если нужен")
+        ui.add(apiCard, ui.button("Сохранить модели", primary = true) {
+            val speech = ModelEndpoint(speechAddress.text.toString().trim(), speechModel.text.toString().trim(), speechKey.text.toString().trim())
+            val translation = ModelEndpoint(translationAddress.text.toString().trim(), translationModel.text.toString().trim(), translationKey.text.toString().trim())
+            when {
+                !speech.isValid() -> reportInvalid(speechAddress, speechModel, speechKey, speech)
+                !translation.isValid() -> reportInvalid(translationAddress, translationModel, translationKey, translation)
+                else -> {
+                    TranslationSettings(speech, translation).save(this)
+                    finish()
                 }
             }
-        })
-        setContentView(ScrollView(this).apply {
-            isFocusableInTouchMode = true
-            addView(content)
-        })
+        }, 16)
+        select(lanCard, apiCard, tabs, savedInstanceState?.getBoolean("lan_tab") ?: (saved.lan != null || !saved.isValid()))
+    }
+
+    private var lanSelected = true
+
+    private fun select(lan: View, api: View, tabs: LinearLayout, showLan: Boolean) {
+        lanSelected = showLan
+        lan.visibility = if (showLan) View.VISIBLE else View.GONE
+        api.visibility = if (showLan) View.GONE else View.VISIBLE
+        for (index in 0 until tabs.childCount) {
+            val button = tabs.getChildAt(index) as android.widget.Button
+            val selected = (index == 0) == showLan
+            button.isSelected = selected
+            button.backgroundTintList = ColorStateList.valueOf(if (selected) Palette.accent else Palette.control)
+            button.setTextColor(if (selected) Palette.onAccent else Palette.ink)
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean("lan_tab", lanSelected)
     }
 
     private fun reportInvalid(address: EditText, model: EditText, key: EditText, endpoint: ModelEndpoint) {
