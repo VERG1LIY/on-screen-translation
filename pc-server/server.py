@@ -428,7 +428,40 @@ def serve(args, ip, stop, status, publish):
             server.models.close()
 
 
+def windows_lan_ip(routes):
+    candidates = []
+    for line in routes.splitlines():
+        fields = line.split()
+        if len(fields) != 5 or fields[:2] != ["0.0.0.0", "0.0.0.0"]:
+            continue
+        _, _, gateway, interface, metric = fields
+        try:
+            gateway = ipaddress.IPv4Address(gateway)
+            address = ipaddress.IPv4Address(interface)
+            metric = int(metric)
+        except ValueError:
+            continue
+        if not gateway.is_unspecified and not address.is_loopback and any(
+            address in network for network in LOCAL_NETWORKS
+        ):
+            candidates.append((metric, address))
+    return str(min(candidates)[1]) if candidates else ""
+
+
 def preferred_ip():
+    if os.name == "nt":
+        route = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "route.exe"
+        try:
+            table = subprocess.check_output(
+                [str(route), "print", "-4"], encoding="ascii", errors="replace", timeout=3,
+                creationflags=subprocess.CREATE_NO_WINDOW, stderr=subprocess.DEVNULL,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return ""
+        # A VPN can route internet traffic through two /1 entries. Use a real
+        # default route with a gateway and a LAN address to find the router-facing interface.
+        return windows_lan_ip(table)
+
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as route:
         try:
             route.connect(("192.0.2.1", 9))
@@ -457,7 +490,10 @@ def window(args):
     body = ttk.Frame(root, padding=18)
     body.pack(fill="both", expand=True)
     address = tk.StringVar(value=preferred_ip())
-    state = tk.StringVar(value="Сервер остановлен")
+    state = tk.StringVar(value=(
+        "Сервер остановлен" if address.get()
+        else "Введите IPv4 компьютера в домашней сети и нажмите «Запустить»."
+    ))
     code = tk.StringVar()
     updates = queue.Queue()
     stop = threading.Event()
