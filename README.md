@@ -4,36 +4,45 @@ Android-прототип переводит английскую речь из �
 
 ## Подключить свои модели
 
-| Назначение | Открытая модель | Совместимый сервер |
+### Рекомендуемая пара для слабого устройства
+
+| Назначение | Модель с открытыми весами | Почему подходит |
 |---|---|---|
-| Распознавание английской речи | [Systran/faster-whisper-small](https://huggingface.co/Systran/faster-whisper-small) | [Speaches](https://speaches.ai/usage/speech-to-text/) |
-| Перевод на русский | [Qwen2.5-7B-Instruct](https://huggingface.co/Qwen/Qwen2.5-7B-Instruct) | [Ollama, модель `qwen2.5:7b`](https://ollama.com/library/qwen2.5:7b) |
+| Распознавание английской речи | [faster-distil-whisper-small.en](https://huggingface.co/Systran/faster-distil-whisper-small.en) | Компактная английская модель на 166 млн параметров. Веса занимают около 332 МБ. Для запуска на CPU используйте Speaches с `int8`. |
+| Перевод с английского на русский | [Tencent HY-MT1.5-1.8B GGUF Q4_K_M](https://huggingface.co/tencent/HY-MT1.5-1.8B-GGUF) | Специализированная модель перевода с поддержкой русского. Четырёхбитные веса занимают около 1,13 ГБ. Их можно запустить через llama.cpp. |
+
+Указан размер файлов весов. Фактическое потребление памяти зависит от сервера и настроек. При запуске моделей на компьютере Android захватывает звук, отправляет фрагменты на сервер и рисует субтитры. Распознавание и перевод выполняются на компьютере. Если компактная модель часто ошибается на записи с шумом или акцентом, сравните её с [faster-distil-whisper-medium.en](https://huggingface.co/Systran/faster-distil-whisper-medium.en). Эта версия требует больше памяти и показывает меньше ошибок на [тестах Distil-Whisper](https://huggingface.co/distil-whisper/distil-small.en#distil-whisper-distil-smallen).
 
 ### Пример для локальных серверов на компьютере
 
 1. Запустите [Speaches](https://speaches.ai/installation/) на порту 8000 и загрузите модель. Пример для Docker на CPU.
 
    ```powershell
-   docker run --rm -d -p 127.0.0.1:8000:8000 -v speaches-models:/home/ubuntu/.cache/huggingface/hub ghcr.io/speaches-ai/speaches:latest-cpu
-   curl.exe --fail -X POST http://127.0.0.1:8000/v1/models/Systran/faster-whisper-small
+   docker run --rm -d -p 127.0.0.1:8000:8000 -e WHISPER__COMPUTE_TYPE=int8 -v speaches-models:/home/ubuntu/.cache/huggingface/hub ghcr.io/speaches-ai/speaches:latest-cpu
+   curl.exe --fail -X POST http://127.0.0.1:8000/v1/models/Systran/faster-distil-whisper-small.en
    ```
 
-2. Запустите [Ollama](https://docs.ollama.com/api/openai-compatibility) на порту 11434 и выполните `ollama pull qwen2.5:7b`.
+2. Установите [llama.cpp](https://github.com/ggml-org/llama.cpp/releases) и запустите сервер перевода. Для коротких фрагментов субтитров в примере выделено окно контекста в 2048 токенов.
+
+   ```powershell
+   llama serve -hf tencent/HY-MT1.5-1.8B-GGUF:Q4_K_M --alias hy-mt1.5-1.8b --host 127.0.0.1 --port 8080 --ctx-size 2048
+   ```
+
 3. В приложении откройте «Настроить модели». Для Android Emulator на том же компьютере заполните поля так.
 
    | Поле | Значение |
    |---|---|
    | URL распознавания | `http://10.0.2.2:8000/v1/audio/transcriptions` |
-   | Модель распознавания | `Systran/faster-whisper-small` |
-   | URL перевода | `http://10.0.2.2:11434/v1/chat/completions` |
-   | Модель перевода | `qwen2.5:7b` |
+   | Модель распознавания | `Systran/faster-distil-whisper-small.en` |
+   | URL перевода | `http://10.0.2.2:8080/v1/chat/completions` |
+   | Модель перевода | `hy-mt1.5-1.8b` |
 
-   При настройках из примера поля ключей можно оставить пустыми. Адрес `10.0.2.2` ведёт из эмулятора к loopback компьютера. Для физического телефона укажите HTTPS-адреса серверов либо подключите телефон по USB, выполните `adb reverse tcp:8000 tcp:8000` и `adb reverse tcp:11434 tcp:11434` и замените `10.0.2.2` на `127.0.0.1` в приложении.
+   При настройках из примера поля ключей можно оставить пустыми. Адрес `10.0.2.2` ведёт из эмулятора к loopback компьютера. Для физического телефона укажите HTTPS-адреса серверов либо подключите телефон по USB, выполните `adb reverse tcp:8000 tcp:8000` и `adb reverse tcp:8080 tcp:8080` и замените `10.0.2.2` на `127.0.0.1` в приложении.
 4. Сохраните настройки, нажмите «Переводить речь из видео», выдайте разрешения и запустите видео в плеере, который разрешает захват звука. Если Android предлагает выбрать область захвата, выберите «Весь экран», чтобы затем открыть плеер.
 
 Сервер распознавания должен принимать `multipart/form-data` с WAV, `model`, `language=en` и `response_format=json` и возвращать JSON с полем `text`. Сервер перевода должен принимать OpenAI-совместимый запрос chat completions без стриминга и возвращать строку `choices[0].message.content`. Ключи, если они нужны, передаются в заголовке `Authorization: Bearer`. Приложение отправляет фрагменты звука только на указанный сервер распознавания и передаёт распознанный текст серверу перевода.
 
-Приложение просит модель сохранить смысл, тон и ненормативную лексику. Ответ показывается без замены слов. Выбранные модели и серверы могут смягчать фразы или отказываться переводить. Например, в тесте faster-whisper-small распознал «What the fuck are you doing?», а [OPUS-MT en-ru](https://huggingface.co/Helsinki-NLP/opus-mt-en-ru) перевёл фразу как «Какого хрена ты делаешь?». Сравните расшифровку и перевод на своих серверах, чтобы подобрать модель для нужного уровня дословности.
+Приложение просит модель сохранить смысл, тон и ненормативную лексику. Ответ показывается без замены слов. Выбранные модели и серверы могут смягчать фразы или отказываться переводить. В предыдущем тесте faster-whisper-small дословно распознал «What the fuck are you doing?», а [OPUS-MT en-ru](https://huggingface.co/Helsinki-NLP/opus-mt-en-ru) перевёл фразу как «Какого хрена ты делаешь?». Для рекомендованной пары проверьте свои ролики на точность распознавания, дословность перевода и задержку субтитров.
 
 ## Сборка в изолированной папке (Windows)
 
