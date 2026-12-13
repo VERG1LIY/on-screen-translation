@@ -5,6 +5,7 @@ import hashlib
 import hmac
 import io
 import ipaddress
+import logging
 import json
 import os
 from pathlib import Path
@@ -15,6 +16,7 @@ import ssl
 import subprocess
 import threading
 import time
+import wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib import request
 
@@ -23,6 +25,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 from faster_whisper import WhisperModel
+import numpy as np
 
 PORT = 8443
 MAX_AUDIO = 650_000
@@ -38,6 +41,36 @@ SYSTEM_MESSAGE = (
     "Return only the Russian translation."
 )
 LOCAL_HTTP = request.build_opener(request.ProxyHandler({}))
+LOGGER = logging.getLogger(__name__)
+
+WHISPER_SAMPLE_RATE = 16_000
+ANDROID_SAMPLE_RATE = 48_000
+_FILTER_CENTER = np.arange(-31, 32, dtype=np.float32)
+_FILTER_CUTOFF = np.float32(7_000 / ANDROID_SAMPLE_RATE)
+_RESAMPLE_FILTER = np.sinc(2 * _FILTER_CUTOFF * _FILTER_CENTER)
+_RESAMPLE_FILTER *= np.hamming(_RESAMPLE_FILTER.size).astype(np.float32)
+_RESAMPLE_FILTER /= _RESAMPLE_FILTER.sum()
+
+
+def decode_android_wav(body):
+    """Decode bounded mono PCM and give Whisper normalized 16 kHz samples."""
+    with wave.open(io.BytesIO(body), "rb") as wav:
+        if wav.getnchannels() != 1 or wav.getsampwidth() != 2:
+            raise ValueError("Expected 16-bit mono audio")
+        rate = wav.getframerate()
+        if rate not in (WHISPER_SAMPLE_RATE, ANDROID_SAMPLE_RATE):
+            raise ValueError("Unsupported sample rate")
+        frames = wav.getnframes()
+        if not 1 <= frames <= (MAX_AUDIO - 44) // 2:
+            raise ValueError("Invalid sample count")
+        pcm = wav.readframes(frames)
+        if len(pcm) != frames * 2:
+            raise ValueError("Truncated PCM")
+    samples = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / np.float32(32768)
+    if rate == ANDROID_SAMPLE_RATE:
+        padded = np.pad(samples, (_FILTER_CENTER.size // 2,) * 2)
+        samples = np.convolve(padded, _RESAMPLE_FILTER, mode="valid")[::3].copy()
+    return samples
 
 
 def server_identity(runtime, address):
@@ -123,9 +156,9 @@ class Models:
                 stop.wait(0.25)
         raise TimeoutError("Модель перевода не загрузилась за три минуты.")
 
-    def translate(self, audio):
+    def translate(self, samples):
         segments, _ = self.whisper.transcribe(
-            io.BytesIO(audio), language="en", beam_size=1, condition_on_previous_text=False
+            samples, language="en", beam_size=1, condition_on_previous_text=False
         )
         text = " ".join(segment.text.strip() for segment in segments).strip()
         if not text:
@@ -182,9 +215,15 @@ class CaptionHandler(BaseHTTPRequestHandler):
                 self.reply(400, {"error": "Invalid WAV fragment"})
                 return
             try:
-                result = server.models.translate(audio)
+                samples = decode_android_wav(audio)
+            except (EOFError, ValueError, wave.Error):
+                self.reply(400, {"error": "Invalid PCM WAV fragment"})
+                return
+            try:
+                result = server.models.translate(samples)
             except Exception:
-                server.status("Ошибка обработки фрагмента. Сервер продолжает работать.")
+                LOGGER.exception("Local model processing failed")
+                server.status("Ошибка обработки фрагмента. Подробности в окне запуска.")
                 self.reply(502, {"error": "Model processing failed"})
                 return
             self.reply(200, {"text": result})
