@@ -6,6 +6,7 @@ plugins {
 android {
     namespace = "io.github.verg1liy.onscreentranslation"
     compileSdk = 35
+    compileSdkExtension = 15
 
     defaultConfig {
         applicationId = "io.github.verg1liy.onscreentranslation"
