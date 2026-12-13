@@ -46,7 +46,7 @@ function Install-Zip($name, $url, $sha256, $folder, $exe) {
 
 if ($env:PROCESSOR_ARCHITECTURE -ne 'AMD64') { throw 'This launcher requires Windows x64.' }
 $uv = Install-Zip 'uv-x86_64-pc-windows-msvc.zip' 'https://github.com/astral-sh/uv/releases/download/0.9.21/uv-x86_64-pc-windows-msvc.zip' 'd27952e73183ef8f6ee8c2a50cf8b3f2e08e01b6a9279a00a85cb261ea8d8337' 'uv' 'uv.exe'
-$llama = Install-Zip 'llama-b7761-bin-win-cpu-x64.zip' 'https://github.com/ggml-org/llama.cpp/releases/download/b7761/llama-b7761-bin-win-cpu-x64.zip' '969cc12651031ba13b12590494e11af63f52ce1c0320d9f2828a83322f990e8b' 'llama-b7761' 'llama-server.exe'
+$llama = Install-Zip 'llama-b8146-bin-win-cpu-x64.zip' 'https://github.com/ggml-org/llama.cpp/releases/download/b8146/llama-b8146-bin-win-cpu-x64.zip' 'bb0738aff3b1ad68e0df498ea81802d68e4bca17653f35c5728b786380ba53f5' 'llama-b8146' 'llama-server.exe'
 $venv = Join-Path $runtime 'venv'
 $python = Join-Path $venv 'Scripts\python.exe'
 if (!(Test-Path -LiteralPath $python)) {

@@ -32,9 +32,14 @@ PORT = 8443
 DISCOVERY_PORT = 8444
 DISCOVERY_VERSION = 'OST2'
 MAX_AUDIO = 650_000
+MAX_CONNECTIONS = 8
+TLS_HANDSHAKE_TIMEOUT = 3
+HEADER_TIMEOUT = 8
 CAPTION_STREAM = "application/x-ndjson"
 WHISPER_REVISION = "ef77d90526ccd62cde3808ee70626a01e5cf83e4"
 TRANSLATION_MODEL = "HY-MT1.5-1.8B-Q4_K_M.gguf"
+# SHA-256 of Tencent's GGUF at revision 0d49e6cb9e01f6c0896186fc3c6f261cac94f9dd.
+TRANSLATION_MODEL_SHA256 = "4383ac0c3c8e476de98ff979c2a3f069f8c4fb385e7860cf2d28da896cc477c7"
 LOCAL_NETWORKS = tuple(ipaddress.ip_network(cidr) for cidr in (
     "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8",
 ))
@@ -168,6 +173,13 @@ class Models:
         gguf = models / TRANSLATION_MODEL
         if not (whisper / "model.bin").is_file() or not gguf.is_file():
             raise FileNotFoundError(f"Модели не найдены в {models}")
+        status("Проверка модели перевода…")
+        with gguf.open("rb") as model:
+            digest = hashlib.file_digest(model, "sha256").hexdigest()
+        if digest != TRANSLATION_MODEL_SHA256:
+            raise ValueError(f"{gguf.name}: SHA-256 не совпадает. Скачайте оригинальную модель Tencent.")
+        if stop.is_set():
+            raise InterruptedError()
         threads = max(1, min(4, (os.cpu_count() or 2) // 2))
         status("Загрузка модели распознавания…")
         self.whisper = WhisperModel(str(whisper), device="cpu", compute_type="int8",
@@ -236,11 +248,58 @@ class Models:
                 self.llama.wait()
 
 
+class CaptionServer(ThreadingHTTPServer):
+    request_queue_size = MAX_CONNECTIONS
+
+    def __init__(self, address, tls):
+        self.tls = tls
+        self.connections = threading.BoundedSemaphore(MAX_CONNECTIONS)
+        super().__init__(address, CaptionHandler)
+
+    def process_request(self, connection, address):
+        if not self.connections.acquire(blocking=False):
+            self.shutdown_request(connection)
+            return
+        try:
+            super().process_request(connection, address)
+        except BaseException:
+            self.connections.release()
+            raise
+
+    def process_request_thread(self, connection, address):
+        try:
+            connection.settimeout(TLS_HANDSHAKE_TIMEOUT)
+            try:
+                tls_connection = self.tls.wrap_socket(connection, server_side=True)
+            except OSError:
+                self.close_request(connection)
+                return
+            super().process_request_thread(tls_connection, address)
+        finally:
+            self.connections.release()
+
+
 class CaptionHandler(BaseHTTPRequestHandler):
     def setup(self):
-        self.request.settimeout(8)
+        self.request.settimeout(HEADER_TIMEOUT)
         self.request.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         super().setup()
+
+    def handle(self):
+        # Bound total time for headers, including sockets that keep sending partial data.
+        self.header_deadline = threading.Timer(HEADER_TIMEOUT, self.expire_headers)
+        self.header_deadline.daemon = True
+        self.header_deadline.start()
+        try:
+            super().handle()
+        finally:
+            self.header_deadline.cancel()
+
+    def expire_headers(self):
+        try:
+            socket.socket.shutdown(self.request, socket.SHUT_RDWR)
+        except OSError:
+            pass
 
     def do_POST(self):
         server = self.server
@@ -251,6 +310,7 @@ class CaptionHandler(BaseHTTPRequestHandler):
         if not hmac.compare_digest(authorization, server.authorization):
             self.reply(401, {"error": "Pairing required"})
             return
+        self.header_deadline.cancel()
         try:
             length = int(self.headers.get("Content-Length", "0"))
         except ValueError:
@@ -344,8 +404,7 @@ def serve(args, ip, stop, status, publish):
     if not any(address in network for network in LOCAL_NETWORKS):
         raise ValueError("Укажите IPv4-адрес компьютера в домашней сети.")
     tls, token, code = server_identity(args.runtime, address)
-    with ThreadingHTTPServer((str(address), PORT), CaptionHandler) as server:
-        server.socket = tls.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
+    with CaptionServer((str(address), PORT), tls) as server:
         server.authorization = ("Bearer " + token).encode("ascii")
         server.inference = threading.BoundedSemaphore()
         server.status = status
