@@ -20,8 +20,8 @@ JDK, Android SDK, Gradle, кэши, временные файлы и данны�
 ```powershell
 . .\scripts\android-env.ps1
 $sdk = "$env:ANDROID_HOME\cmdline-tools\latest\bin"
-& "$sdk\sdkmanager.bat" --sdk_root="$env:ANDROID_HOME" --licenses
-& "$sdk\sdkmanager.bat" --sdk_root="$env:ANDROID_HOME" emulator "system-images;android-35;google_apis;x86_64"
+& "$sdk\android.exe" sdk install "--sdk=$env:ANDROID_HOME" --no-metrics emulator
+& "$sdk\android.exe" sdk install "--sdk=$env:ANDROID_HOME" --no-metrics "system-images;android-35;google_apis;x86_64"
 'no' | & "$sdk\avdmanager.bat" create avd --name on-screen-translation --package "system-images;android-35;google_apis;x86_64"
 Start-Process -FilePath "$env:ANDROID_HOME\emulator\emulator.exe" -ArgumentList "-avd", "on-screen-translation" -WindowStyle Hidden
 adb -e wait-for-device
