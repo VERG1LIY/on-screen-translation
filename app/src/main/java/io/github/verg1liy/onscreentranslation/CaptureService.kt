@@ -258,7 +258,7 @@ private class PlaybackMonitor(
                 input.startRecording()
                 record = input
             }
-            val samples = ShortArray(PLAYBACK_SAMPLE_RATE / 8)
+            val samples = ShortArray(PLAYBACK_SAMPLE_RATE / (if (onSamples == null) 8 else 20))
             while (!closed) {
                 val count = input.read(samples, 0, samples.size, AudioRecord.READ_BLOCKING)
                 if (closed) break

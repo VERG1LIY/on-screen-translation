@@ -32,6 +32,7 @@ PORT = 8443
 DISCOVERY_PORT = 8444
 DISCOVERY_VERSION = 'OST2'
 MAX_AUDIO = 650_000
+CAPTION_STREAM = "application/x-ndjson"
 WHISPER_REVISION = "ef77d90526ccd62cde3808ee70626a01e5cf83e4"
 TRANSLATION_MODEL = "HY-MT1.5-1.8B-Q4_K_M.gguf"
 LOCAL_NETWORKS = tuple(ipaddress.ip_network(cidr) for cidr in (
@@ -208,24 +209,22 @@ class Models:
                 stop.wait(0.25)
         raise TimeoutError("Модель перевода не загрузилась за три минуты.")
 
-    def translate(self, samples):
+    def recognize(self, samples):
         segments, _ = self.whisper.transcribe(
             samples, language="en", beam_size=1, condition_on_previous_text=False
         )
-        text = " ".join(segment.text.strip() for segment in segments).strip()
-        if not text:
-            return ""
+        return " ".join(segment.text.strip() for segment in segments).strip()
+
+    def completion(self, text, stream):
         payload = json.dumps({
-            "model": "hy-mt1.5-1.8b", "stream": False, "max_tokens": 144,
+            "model": "hy-mt1.5-1.8b", "stream": stream, "cache_prompt": True, "max_tokens": 144,
             "temperature": 0.3,
             "messages": [{"role": "system", "content": SYSTEM_MESSAGE}, {"role": "user", "content": text}],
         }).encode("utf-8")
         query = request.Request(self.origin + "/v1/chat/completions", data=payload, headers={
             "Content-Type": "application/json", "Authorization": "Bearer " + self.token,
         })
-        with LOCAL_HTTP.open(query, timeout=30) as response:
-            result = json.loads(response.read(64 * 1024))
-        return result["choices"][0]["message"]["content"].strip()
+        return LOCAL_HTTP.open(query, timeout=30)
 
     def close(self):
         if self.llama.poll() is None:
@@ -240,6 +239,7 @@ class Models:
 class CaptionHandler(BaseHTTPRequestHandler):
     def setup(self):
         self.request.settimeout(8)
+        self.request.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         super().setup()
 
     def do_POST(self):
@@ -271,18 +271,60 @@ class CaptionHandler(BaseHTTPRequestHandler):
             except (EOFError, ValueError, wave.Error):
                 self.reply(400, {"error": "Invalid PCM WAV fragment"})
                 return
+            streaming = CAPTION_STREAM in self.headers.get("Accept", "")
             try:
-                result = server.models.translate(samples)
+                text = server.models.recognize(samples)
+                if text:
+                    upstream = server.models.completion(text, streaming)
+                    if not streaming:
+                        with upstream:
+                            result = json.loads(upstream.read(64 * 1024))
+                        text = result["choices"][0]["message"]["content"].strip()
             except Exception:
                 LOGGER.exception("Local model processing failed")
                 server.status("Ошибка обработки фрагмента. Подробности в окне запуска.")
                 self.reply(502, {"error": "Model processing failed"})
                 return
-            self.reply(200, {"text": result})
+            if text and streaming:
+                with upstream:
+                    self.stream_caption(upstream)
+            else:
+                self.reply(200, {"text": text})
         except (BrokenPipeError, ConnectionResetError, TimeoutError):
             pass
         finally:
             server.inference.release()
+
+    def stream_caption(self, upstream):
+        self.send_response(200)
+        self.send_header("Content-Type", CAPTION_STREAM + "; charset=utf-8")
+        self.send_header("Connection", "close")
+        self.end_headers()
+
+        def event(value):
+            data = json.dumps(value, ensure_ascii=False).encode("utf-8")
+            self.wfile.write(data + b"\n")
+            self.wfile.flush()
+
+        try:
+            for line in upstream:
+                if not line.startswith(b"data:"):
+                    continue
+                data = line[5:].strip()
+                if data == b"[DONE]":
+                    event({"done": True})
+                    return
+                result = json.loads(data)
+                choices = result.get("choices", [])
+                if choices:
+                    piece = choices[0].get("delta", {}).get("content")
+                    if piece:
+                        event({"delta": piece})
+        except (BrokenPipeError, ConnectionResetError):
+            return
+        except (OSError, ValueError, KeyError, TypeError):
+            LOGGER.exception("Local translation stream failed")
+        event({"error": "Translation stream did not complete"})
 
     def reply(self, status, value):
         body = json.dumps(value, ensure_ascii=False).encode("utf-8")

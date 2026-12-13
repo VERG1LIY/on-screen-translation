@@ -1,6 +1,9 @@
 package io.github.verg1liy.onscreentranslation
 
 import android.os.Handler
+import android.os.SystemClock
+import java.io.BufferedInputStream
+import java.io.InputStream
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -30,8 +33,12 @@ internal class SpeechTranslation(
         ThreadPoolExecutor.DiscardOldestPolicy()
     )
     private val client = ModelClient(settings.lan)
-    private val fragment = SpeechFragment(::enqueue)
+    private val fragment = SpeechFragment(settings.lan != null, ::enqueue)
     @Volatile private var closed = false
+
+    init {
+        settings.lan?.let { pc -> worker.execute { runCatching { client.prepare(pc) } } }
+    }
 
     fun accept(samples: ShortArray, count: Int, level: Double) {
         if (!closed) fragment.accept(samples, count, level)
@@ -47,7 +54,7 @@ internal class SpeechTranslation(
         worker.execute {
             val pc = settings.lan
             if (pc != null) {
-                val caption = request("на ПК") { client.translateOnPc(pc, samples) }
+                val caption = request("на ПК") { client.translateOnPc(pc, samples, ::show) }
                 if (!caption.isNullOrBlank()) show(caption)
                 return@execute
             }
@@ -81,11 +88,11 @@ internal class SpeechTranslation(
 
 internal const val PLAYBACK_SAMPLE_RATE = 48_000
 
-private class SpeechFragment(private val send: (ShortArray) -> Unit) {
-    private val maximum = PLAYBACK_SAMPLE_RATE * 6
+private class SpeechFragment(private val live: Boolean, private val send: (ShortArray) -> Unit) {
+    private val maximum = PLAYBACK_SAMPLE_RATE * (if (live) 4 else 6)
     private val minimumVoiced = PLAYBACK_SAMPLE_RATE / 4
-    private val pause = PLAYBACK_SAMPLE_RATE / 2
-    private val leadIn = ShortArray(PLAYBACK_SAMPLE_RATE / 8)
+    private val pause = PLAYBACK_SAMPLE_RATE * (if (live) 300 else 500) / 1000
+    private val leadIn = ShortArray(PLAYBACK_SAMPLE_RATE * 150 / 1000)
     private val buffer = ShortArray(maximum + leadIn.size)
     private var leadInLength = 0
     private var size = 0
@@ -97,8 +104,10 @@ private class SpeechFragment(private val send: (ShortArray) -> Unit) {
         val audible = level >= 0.003
         if (size == 0) {
             if (!audible) {
-                samples.copyInto(leadIn, endIndex = count)
-                leadInLength = count
+                val retained = minOf(leadInLength, leadIn.size - count)
+                leadIn.copyInto(leadIn, 0, leadInLength - retained, leadInLength)
+                samples.copyInto(leadIn, retained, endIndex = count)
+                leadInLength = retained + count
                 return
             }
             leadIn.copyInto(buffer, endIndex = leadInLength)
@@ -113,7 +122,10 @@ private class SpeechFragment(private val send: (ShortArray) -> Unit) {
             silence += count
         }
         if (silence >= pause || size >= maximum) {
-            if (voiced >= minimumVoiced) send(buffer.copyOf(size))
+            if (voiced >= minimumVoiced) {
+                val trailing = if (live) (silence - PLAYBACK_SAMPLE_RATE / 8).coerceAtLeast(0) else 0
+                send(buffer.copyOf(size - trailing))
+            }
             size = 0
             voiced = 0
             silence = 0
@@ -139,11 +151,16 @@ private class ModelClient(lan: LanConnection?) {
         connection?.disconnect()
     }
 
-    fun translateOnPc(pc: LanConnection, samples: ShortArray): String {
-        val endpoint = pcEndpoint ?: pc.resolve().also { pcEndpoint = it }
+    fun prepare(pc: LanConnection) {
+        if (pcEndpoint == null) pcEndpoint = pc.resolve()
+    }
+
+    fun translateOnPc(pc: LanConnection, samples: ShortArray, publish: (String) -> Unit): String {
+        prepare(pc)
+        val endpoint = requireNotNull(pcEndpoint)
         val audio = wav(samples)
         try {
-            val reply = post(endpoint, "audio/wav", audio.size, paired = true) { it.write(audio) }
+            val reply = post(endpoint, "audio/wav", audio.size, paired = true, partial = publish) { it.write(audio) }
             return reply.opt("text") as? String ?: throw JSONException("Missing caption")
         } catch (error: IOException) {
             if (error !is ModelHttpException) pcEndpoint = null
@@ -193,6 +210,7 @@ private class ModelClient(lan: LanConnection?) {
         contentType: String,
         length: Int,
         paired: Boolean = false,
+        partial: ((String) -> Unit)? = null,
         write: (OutputStream) -> Unit
     ): JSONObject {
         val connection = synchronized(lock) {
@@ -210,13 +228,18 @@ private class ModelClient(lan: LanConnection?) {
             connection.readTimeout = 45_000
             connection.doOutput = true
             connection.setFixedLengthStreamingMode(length)
-            connection.setRequestProperty("Accept", "application/json")
+            connection.setRequestProperty("Accept",
+                if (partial == null) "application/json" else "application/x-ndjson, application/json"
+            )
             connection.setRequestProperty("Content-Type", contentType)
             if (endpoint.key.isNotEmpty()) connection.setRequestProperty("Authorization", "Bearer ${endpoint.key}")
             connection.outputStream.use(write)
             val status = connection.responseCode
             if (status !in 200..299) throw ModelHttpException(status)
             return connection.inputStream.use { stream ->
+                if (partial != null && connection.contentType.orEmpty().startsWith("application/x-ndjson")) {
+                    return@use readCaptionStream(stream, partial)
+                }
                 val response = ByteArrayOutputStream()
                 val buffer = ByteArray(4096)
                 while (true) {
@@ -230,6 +253,32 @@ private class ModelClient(lan: LanConnection?) {
         } finally {
             connection.disconnect()
             synchronized(lock) { active = null }
+        }
+    }
+
+    private fun readCaptionStream(source: InputStream, publish: (String) -> Unit): JSONObject {
+        val input = BufferedInputStream(source)
+        val line = ByteArrayOutputStream()
+        val caption = StringBuilder()
+        var bytes = 0
+        var nextDraw = 0L
+        while (true) {
+            val byte = input.read()
+            if (byte < 0 || bytes++ >= 128 * 1024) throw JSONException("Incomplete caption stream")
+            if (byte != '\n'.code) {
+                line.write(byte)
+                continue
+            }
+            val event = JSONObject(line.toString(Charsets.UTF_8.name()))
+            line.reset()
+            if (event.optBoolean("done")) return JSONObject().put("text", caption.toString().trim())
+            if (event.has("error")) throw IOException("The PC could not finish this caption")
+            caption.append(event.optString("delta"))
+            val now = SystemClock.uptimeMillis()
+            if (now >= nextDraw && caption.isNotBlank()) {
+                publish(caption.toString().trimStart())
+                nextDraw = now + 85
+            }
         }
     }
 
