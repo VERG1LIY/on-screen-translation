@@ -38,6 +38,7 @@ internal data class TranslationSettings(
     fun save(context: Context) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .remove("lan_code")
+            .remove("lan_ip")
             .putString("speech_address", speech.address)
             .putString("speech_model", speech.model)
             .putString("speech_key", speech.key)
@@ -50,9 +51,13 @@ internal data class TranslationSettings(
     companion object {
         private const val PREFS = "translation_models"
 
-        fun saveLan(context: Context, code: String) {
+        fun savedLanCode(context: Context): String =
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("lan_code", "").orEmpty()
+
+        fun saveLan(context: Context, code: String, ip: String) {
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
                 .putString("lan_code", code)
+                .putString("lan_ip", ip)
                 .apply()
         }
 
@@ -63,7 +68,9 @@ internal data class TranslationSettings(
                 prefs.getString("${prefix}_model", "").orEmpty(),
                 prefs.getString("${prefix}_key", "").orEmpty()
             )
-            val lan = LanConnection.parse(prefs.getString("lan_code", "").orEmpty())
+            val lan = LanConnection.parse(
+                savedLanCode(context), prefs.getString("lan_ip", "").orEmpty()
+            )
             return TranslationSettings(endpoint("speech"), endpoint("translation"), lan)
         }
     }
@@ -101,17 +108,30 @@ class ModelSettingsActivity : Activity() {
         label("Перевод через ПК по Wi-Fi", 24f)
         if (saved.lan != null) label("ПК привязан. Можно начать перевод.", 16f)
         val secret = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-        val pairing = field(R.id.lan_code, "Код подключения с ПК", "", secret, "OST1.…")
+        val savedIp = saved.lan?.manualIp.orEmpty()
+        val pairing = field(R.id.lan_code, "Код подключения с ПК", "", secret, "OST2.…")
+        val fallback = field(
+            R.id.lan_ip, "Резервный IP ПК (если поиск заблокирован сетью)", savedIp,
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI, "Необязательно"
+        )
         content.addView(Button(this).apply {
             text = "Подключить ПК"
             isAllCaps = false
             setOnClickListener {
-                val code = pairing.text.toString().trim()
-                if (LanConnection.parse(code) == null) {
+                val ip = fallback.text.toString().trim()
+                if (ip.isNotEmpty() && !LanConnection.isPrivateIpv4(ip)) {
+                    fallback.error = "Укажите IPv4 из домашней сети"
+                    fallback.requestFocus()
+                    return@setOnClickListener
+                }
+                val code = pairing.text.toString().trim().ifEmpty {
+                    TranslationSettings.savedLanCode(this@ModelSettingsActivity)
+                }
+                if (LanConnection.parse(code, ip) == null) {
                     pairing.error = "Вставьте полный код из окна сервера на ПК"
                     pairing.requestFocus()
                 } else {
-                    TranslationSettings.saveLan(this@ModelSettingsActivity, code)
+                    TranslationSettings.saveLan(this@ModelSettingsActivity, code, ip)
                     finish()
                 }
             }

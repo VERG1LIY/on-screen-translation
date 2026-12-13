@@ -47,7 +47,7 @@ internal class SpeechTranslation(
         worker.execute {
             val pc = settings.lan
             if (pc != null) {
-                val caption = request("на ПК") { client.translateOnPc(pc.endpoint, samples) }
+                val caption = request("на ПК") { client.translateOnPc(pc, samples) }
                 if (!caption.isNullOrBlank()) show(caption)
                 return@execute
             }
@@ -126,6 +126,7 @@ private class ModelHttpException(val status: Int) : IOException()
 
 private class ModelClient(lan: LanConnection?) {
     private val pcSockets = lan?.socketFactory()
+    private var pcEndpoint: ModelEndpoint? = null
     private val lock = Any()
     private var active: HttpURLConnection? = null
     private var closed = false
@@ -138,10 +139,16 @@ private class ModelClient(lan: LanConnection?) {
         connection?.disconnect()
     }
 
-    fun translateOnPc(endpoint: ModelEndpoint, samples: ShortArray): String {
+    fun translateOnPc(pc: LanConnection, samples: ShortArray): String {
+        val endpoint = pcEndpoint ?: pc.resolve().also { pcEndpoint = it }
         val audio = wav(samples)
-        val reply = post(endpoint, "audio/wav", audio.size, paired = true) { it.write(audio) }
-        return reply.opt("text") as? String ?: throw JSONException("Missing caption")
+        try {
+            val reply = post(endpoint, "audio/wav", audio.size, paired = true) { it.write(audio) }
+            return reply.opt("text") as? String ?: throw JSONException("Missing caption")
+        } catch (error: IOException) {
+            if (error !is ModelHttpException) pcEndpoint = null
+            throw error
+        }
     }
 
     fun transcribe(endpoint: ModelEndpoint, samples: ShortArray): String {

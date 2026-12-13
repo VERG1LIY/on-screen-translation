@@ -14,6 +14,7 @@ import secrets
 import socket
 import ssl
 import subprocess
+import tempfile
 import threading
 import time
 import wave
@@ -28,6 +29,8 @@ from faster_whisper import WhisperModel
 import numpy as np
 
 PORT = 8443
+DISCOVERY_PORT = 8444
+DISCOVERY_VERSION = 'OST2'
 MAX_AUDIO = 650_000
 WHISPER_REVISION = "ef77d90526ccd62cde3808ee70626a01e5cf83e4"
 TRANSLATION_MODEL = "HY-MT1.5-1.8B-Q4_K_M.gguf"
@@ -74,39 +77,88 @@ def decode_android_wav(body):
 
 
 def server_identity(runtime, address):
-    directory = runtime / "connections" / str(address)
+    directory = runtime / "identity"
     directory.mkdir(parents=True, exist_ok=True)
-    key_path, cert_path = directory / "key.pem", directory / "cert.pem"
-    token_path = directory / "token"
+    identity_file = directory / "server.json"
+
+    if not identity_file.exists():
+        key = ec.generate_private_key(ec.SECP256R1())
+        identity = {
+            "key": key.private_bytes(
+                serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+            ).decode("ascii"),
+            "token": secrets.token_urlsafe(24),
+        }
+        with tempfile.NamedTemporaryFile(dir=directory, delete=False) as pending:
+            pending.write(json.dumps(identity).encode("ascii"))
+        try:
+            # Give another simultaneous launcher a chance to use the same persistent identity.
+            os.rename(pending.name, identity_file)
+        except FileExistsError:
+            Path(pending.name).unlink()
+
+    identity = json.loads(identity_file.read_text(encoding="ascii"))
+    key_pem = identity["key"].encode("ascii")
+    key = serialization.load_pem_private_key(key_pem, password=None)
+    token = identity["token"]
     name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "On Screen Translation")])
     now = dt.datetime.now(dt.timezone.utc)
-    cert = x509.load_pem_x509_certificate(cert_path.read_bytes()) if cert_path.exists() else None
-    if cert is None or not key_path.exists() or cert.not_valid_after_utc <= now + dt.timedelta(days=1):
-        key = ec.generate_private_key(ec.SECP256R1())
-        cert = (
-            x509.CertificateBuilder().subject_name(name).issuer_name(name)
-            .public_key(key.public_key()).serial_number(x509.random_serial_number())
-            .not_valid_before(now - dt.timedelta(days=1))
-            .not_valid_after(now + dt.timedelta(days=365))
-            .add_extension(x509.SubjectAlternativeName([x509.IPAddress(address)]), critical=False)
-            .sign(key, hashes.SHA256())
-        )
-        key_path.write_bytes(key.private_bytes(
-            serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
-        ))
-        cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
-    if not token_path.exists():
-        token_path.write_text(secrets.token_urlsafe(24), encoding="ascii")
-    token = token_path.read_text(encoding="ascii").strip()
+    cert = (
+        x509.CertificateBuilder().subject_name(name).issuer_name(name)
+        .public_key(key.public_key()).serial_number(x509.random_serial_number())
+        .not_valid_before(now - dt.timedelta(days=1))
+        .not_valid_after(now + dt.timedelta(days=365))
+        .add_extension(x509.SubjectAlternativeName([x509.IPAddress(address)]), critical=False)
+        .sign(key, hashes.SHA256())
+    )
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.minimum_version = ssl.TLSVersion.TLSv1_2
-    tls.load_cert_chain(cert_path, key_path)
+    with tempfile.TemporaryDirectory(dir=directory) as work:
+        cert_path = Path(work) / "cert.pem"
+        key_path = Path(work) / "key.pem"
+        cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+        key_path.write_bytes(key_pem)
+        tls.load_cert_chain(cert_path, key_path)
+
+    public_key = key.public_key().public_bytes(
+        serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
+    )
     payload = json.dumps({
-        "ip": str(address), "port": PORT, "token": token,
-        "sha256": cert.fingerprint(hashes.SHA256()).hex(),
+        "token": token, "key": hashlib.sha256(public_key).hexdigest(),
     }, separators=(",", ":")).encode("ascii")
-    code = "OST1." + base64.urlsafe_b64encode(payload).decode("ascii").rstrip("=")
+    code = DISCOVERY_VERSION + "." + base64.urlsafe_b64encode(payload).decode("ascii").rstrip("=")
     return tls, token, code
+
+
+def discover(sock, address, token, stop):
+    key = token.encode("ascii")
+
+    def sign(value):
+        return hmac.digest(key, value.encode("ascii"), "sha256").hex()
+
+    while not stop.is_set():
+        try:
+            packet, peer = sock.recvfrom(256)
+        except TimeoutError:
+            continue
+        except OSError:
+            return
+
+        if not any(ipaddress.IPv4Address(peer[0]) in network for network in LOCAL_NETWORKS):
+            continue
+        fields = packet.decode("ascii", errors="replace").split()
+        if len(fields) != 3 or fields[0] != DISCOVERY_VERSION:
+            continue
+        _, nonce, tag = fields
+        if len(nonce) != 32 or any(char not in "0123456789abcdef" for char in nonce):
+            continue
+        if not tag.isascii() or not hmac.compare_digest(tag, sign("find:" + nonce)):
+            continue
+        answer = sign(f"reply:{nonce}:{address}:{PORT}")
+        try:
+            sock.sendto(f"{DISCOVERY_VERSION} {address} {PORT} {answer}".encode("ascii"), peer)
+        except OSError:
+            continue
 
 
 class Models:
@@ -259,10 +311,18 @@ def serve(args, ip, stop, status, publish):
         try:
             server.timeout = 0.3
             if not stop.is_set():
-                publish(code)
-                status(f"Готово · {address}:{PORT}")
-                while not stop.is_set():
-                    server.handle_request()
+                with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as discovery:
+                    try:
+                        discovery.bind(("", DISCOVERY_PORT))
+                    except OSError:
+                        status(f"Готово · {address}:{PORT} · укажите IP вручную, если поиск не работает")
+                    else:
+                        discovery.settimeout(0.3)
+                        threading.Thread(target=discover, args=(discovery, address, token, stop), daemon=True).start()
+                        status(f"Готово · {address}:{PORT}")
+                    publish(code)
+                    while not stop.is_set():
+                        server.handle_request()
         finally:
             server.models.close()
 
@@ -271,9 +331,19 @@ def preferred_ip():
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as route:
         try:
             route.connect(("192.0.2.1", 9))
-            return route.getsockname()[0]
+            address = ipaddress.IPv4Address(route.getsockname()[0])
+            if not address.is_loopback and any(address in network for network in LOCAL_NETWORKS):
+                return str(address)
         except OSError:
-            return ""
+            pass
+    try:
+        for record in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            address = ipaddress.IPv4Address(record[4][0])
+            if not address.is_loopback and any(address in network for network in LOCAL_NETWORKS):
+                return str(address)
+    except OSError:
+        pass
+    return ""
 
 
 def window(args):
