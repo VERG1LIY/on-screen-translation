@@ -29,6 +29,7 @@ class CaptureService : Service() {
     private var overlay: OverlayWindow? = null
     private var projection: MediaProjection? = null
     private var capture: PlaybackMonitor? = null
+    private var translator: SpeechTranslation? = null
     private var stopping = false
     private val projectionCallback = object : MediaProjection.Callback() {
         override fun onStop() = endSession()
@@ -46,25 +47,36 @@ class CaptureService : Service() {
 
         try {
             val demo = action == DEMO
+            val translate = !demo && intent?.getBooleanExtra(TRANSLATE, false) == true
             val serviceType = when {
                 !demo -> ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
                 Build.VERSION.SDK_INT >= 34 -> ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
                 else -> 0
             }
-            startForeground(NOTIFICATION_ID, buildNotification(demo), serviceType)
+            val title = when {
+                demo -> "Демо субтитров"
+                translate -> "Перевод речи"
+                else -> "Захват звука видео"
+            }
+            val notification = when {
+                demo -> "Открыто демо субтитров"
+                translate -> "Включён перевод речи из видео"
+                else -> "Включён захват звука видео"
+            }
+            startForeground(NOTIFICATION_ID, buildNotification(notification), serviceType)
             check(Settings.canDrawOverlays(this)) { "Overlay permission missing" }
-            overlay = OverlayWindow(this, if (demo) "Демо субтитров" else "Захват звука видео", ::endSession)
+            overlay = OverlayWindow(this, title, translate, ::endSession)
                 .also { it.show() }
             isActive = true
             if (demo) showDemo(0)
-            else startCapture(requireNotNull(intent?.projectionData()))
+            else startCapture(requireNotNull(intent?.projectionData()), translate)
         } catch (error: RuntimeException) {
             fail(error)
         }
         return START_NOT_STICKY
     }
 
-    private fun buildNotification(demo: Boolean): Notification {
+    private fun buildNotification(title: String): Notification {
         val notifications = getSystemService(NotificationManager::class.java)
         notifications.createNotificationChannel(
             NotificationChannel(CHANNEL_ID, "Перевод поверх видео", NotificationManager.IMPORTANCE_LOW)
@@ -76,7 +88,7 @@ class CaptureService : Service() {
         )
         return Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_media_play)
-            .setContentTitle(if (demo) "Открыто демо субтитров" else "Включён захват звука видео")
+            .setContentTitle(title)
             .setContentIntent(open)
             .setOngoing(true)
             .addAction(Notification.Action.Builder(null, "Остановить", stop).build())
@@ -89,13 +101,20 @@ class CaptureService : Service() {
         else getParcelableExtra(PROJECTION_DATA)
     }
 
-    private fun startCapture(data: Intent) {
+    private fun startCapture(data: Intent, translate: Boolean) {
         val manager = getSystemService(MediaProjectionManager::class.java)
         val mediaProjection = requireNotNull(manager.getMediaProjection(Activity.RESULT_OK, data))
         projection = mediaProjection
         mediaProjection.registerCallback(projectionCallback, main)
-        overlay?.update("Включите видео. Ожидание звука…")
-        capture = PlaybackMonitor(mediaProjection, main, ::showSignal, ::fail).also { it.start() }
+        val translation = if (translate) {
+            val settings = TranslationSettings.read(this)
+            check(settings.speech.isValid() && settings.translation.isValid()) { "Invalid model settings" }
+            SpeechTranslation(settings, main) { text -> overlay?.update(text) }.also { translator = it }
+        } else null
+        overlay?.update(if (translate) "Включите видео с английской речью." else "Включите видео. Ожидание звука…")
+        capture = PlaybackMonitor(
+            mediaProjection, main, if (translate) null else ::showSignal, translation?.let { it::accept }, ::fail
+        ).also { it.start() }
     }
 
     private fun showSignal(rms: Double) {
@@ -126,6 +145,8 @@ class CaptureService : Service() {
     private fun endSession() {
         if (stopping) return
         stopping = true
+        translator?.close()
+        translator = null
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -133,6 +154,8 @@ class CaptureService : Service() {
     override fun onDestroy() {
         stopping = true
         main.removeCallbacksAndMessages(null)
+        translator?.close()
+        translator = null
         capture?.close()
         capture = null
         projection?.let {
@@ -150,6 +173,7 @@ class CaptureService : Service() {
         const val CAPTURE = "io.github.verg1liy.onscreentranslation.CAPTURE"
         const val DEMO = "io.github.verg1liy.onscreentranslation.DEMO"
         const val PROJECTION_DATA = "projection_data"
+        const val TRANSLATE = "translate_capture"
         private const val STOP = "io.github.verg1liy.onscreentranslation.STOP"
         private const val CHANNEL_ID = "translation_session"
         private const val NOTIFICATION_ID = 101
@@ -162,7 +186,8 @@ class CaptureService : Service() {
 private class PlaybackMonitor(
     private val projection: MediaProjection,
     private val main: Handler,
-    private val onLevel: (Double) -> Unit,
+    private val onLevel: ((Double) -> Unit)?,
+    private val onSamples: ((ShortArray, Int, Double) -> Unit)?,
     private val onFailure: (RuntimeException) -> Unit
 ) {
     private val lock = Any()
@@ -190,11 +215,11 @@ private class PlaybackMonitor(
         try {
             val format = AudioFormat.Builder()
                 .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                .setSampleRate(SAMPLE_RATE)
+                .setSampleRate(PLAYBACK_SAMPLE_RATE)
                 .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
                 .build()
             val minimum = AudioRecord.getMinBufferSize(
-                SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
+                PLAYBACK_SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
             )
             check(minimum > 0) { "Unsupported playback capture format" }
             val configuration = AudioPlaybackCaptureConfiguration.Builder(projection)
@@ -203,7 +228,7 @@ private class PlaybackMonitor(
                 .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
                 .build()
             val input = AudioRecord.Builder().setAudioFormat(format)
-                .setBufferSizeInBytes(maxOf(minimum, SAMPLE_RATE / 5 * 2))
+                .setBufferSizeInBytes(maxOf(minimum, PLAYBACK_SAMPLE_RATE / 5 * 2))
                 .setAudioPlaybackCaptureConfig(configuration).build()
             audio = input
             synchronized(lock) {
@@ -212,7 +237,7 @@ private class PlaybackMonitor(
                 input.startRecording()
                 record = input
             }
-            val samples = ShortArray(SAMPLE_RATE / 8)
+            val samples = ShortArray(PLAYBACK_SAMPLE_RATE / 8)
             while (!closed) {
                 val count = input.read(samples, 0, samples.size, AudioRecord.READ_BLOCKING)
                 if (closed) break
@@ -224,7 +249,8 @@ private class PlaybackMonitor(
                     squares += sample * sample
                 }
                 val level = sqrt(squares / count)
-                main.post { if (!closed) onLevel(level) }
+                onSamples?.invoke(samples, count, level)
+                onLevel?.let { callback -> main.post { if (!closed) callback(level) } }
             }
         } catch (error: RuntimeException) {
             main.post { if (!closed) onFailure(error) }
@@ -234,9 +260,5 @@ private class PlaybackMonitor(
                 audio?.release()
             }
         }
-    }
-
-    companion object {
-        private const val SAMPLE_RATE = 48_000
     }
 }

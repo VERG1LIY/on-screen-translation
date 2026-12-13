@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
+import android.text.method.ScrollingMovementMethod
 import android.util.DisplayMetrics
 import android.view.Gravity
 import android.view.MotionEvent
@@ -13,7 +14,7 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 
-class OverlayWindow(context: Context, title: String, stop: () -> Unit) {
+class OverlayWindow(context: Context, title: String, scrollCaption: Boolean, stop: () -> Unit) {
     private val windowManager = context.getSystemService(WindowManager::class.java)
     private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     private val density = context.resources.displayMetrics.density
@@ -33,7 +34,12 @@ class OverlayWindow(context: Context, title: String, stop: () -> Unit) {
         textSize = 17f
         setTextColor(Color.WHITE)
         minLines = 2
-        maxLines = 4
+        if (scrollCaption) {
+            maxHeight = dp(160)
+            movementMethod = ScrollingMovementMethod.getInstance()
+        } else {
+            maxLines = 4
+        }
     }
     private val params = WindowManager.LayoutParams(
         0, WindowManager.LayoutParams.WRAP_CONTENT,
@@ -63,6 +69,13 @@ class OverlayWindow(context: Context, title: String, stop: () -> Unit) {
         }
         panel.addView(header)
         panel.addView(caption)
+        panel.addOnLayoutChangeListener { _, _, top, _, bottom, _, oldTop, _, oldBottom ->
+            if (attached && bottom - top != oldBottom - oldTop) {
+                val oldY = params.y
+                clampPosition()
+                if (params.y != oldY) windowManager.updateViewLayout(panel, params)
+            }
+        }
         configureDrag()
     }
 
@@ -78,7 +91,9 @@ class OverlayWindow(context: Context, title: String, stop: () -> Unit) {
     }
 
     fun update(text: String) {
-        if (caption.text != text) caption.text = text
+        if (caption.text == text) return
+        caption.text = text
+        caption.scrollTo(0, 0)
     }
 
     fun close() {

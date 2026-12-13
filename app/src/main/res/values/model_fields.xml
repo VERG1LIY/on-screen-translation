@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item type="id" name="speech_address" />
+    <item type="id" name="speech_model" />
+    <item type="id" name="speech_key" />
+    <item type="id" name="translation_address" />
+    <item type="id" name="translation_model" />
+    <item type="id" name="translation_key" />
+</resources>

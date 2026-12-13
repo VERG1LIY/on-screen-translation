@@ -19,9 +19,11 @@ import android.widget.Toast
 
 class MainActivity : Activity() {
     private val preferences by lazy { getSharedPreferences(OverlayWindow.PREFS, MODE_PRIVATE) }
+    private var translateCapture = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        translateCapture = savedInstanceState?.getBoolean(CaptureService.TRANSLATE) ?: false
 
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -41,8 +43,10 @@ class MainActivity : Activity() {
         }
 
         label("Перевод поверх видео", 26f)
-        label("Прототип. Захват показывает уровень звука видео. В демо отображаются заранее заданные фразы.", 16f)
-        button("Проверить захват звука") { startCapture() }
+        label("Переводит английскую речь из видео на русский с помощью ваших моделей.", 16f)
+        button("Переводить речь из видео") { startCapture(translate = true) }
+        button("Настроить модели") { openModelSettings() }
+        button("Проверить захват звука") { startCapture(translate = false) }
         button("Показать демо субтитров") {
             if (canShowOverlay()) {
                 startForegroundService(Intent(this, CaptureService::class.java).setAction(CaptureService.DEMO))
@@ -92,12 +96,21 @@ class MainActivity : Activity() {
         return false
     }
 
-    private fun startCapture() {
-        if (!canShowOverlay()) return
+    private fun startCapture(translate: Boolean) {
         if (CaptureService.isActive) {
             toast("Сначала остановите текущий сеанс.")
             return
         }
+        if (translate) {
+            val settings = TranslationSettings.read(this)
+            if (!settings.speech.isValid() || !settings.translation.isValid()) {
+                toast("Укажите серверы и имена моделей для распознавания и перевода.")
+                openModelSettings()
+                return
+            }
+        }
+        if (!canShowOverlay()) return
+        translateCapture = translate
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_AUDIO)
             return
@@ -110,7 +123,7 @@ class MainActivity : Activity() {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, results: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, results)
         if (requestCode == REQUEST_AUDIO) {
-            if (results.firstOrNull() == PackageManager.PERMISSION_GRANTED) startCapture()
+            if (results.firstOrNull() == PackageManager.PERMISSION_GRANTED) startCapture(translateCapture)
             else toast("Для захвата звука видео требуется разрешение на запись аудио.")
         }
     }
@@ -125,8 +138,16 @@ class MainActivity : Activity() {
         }
         startForegroundService(Intent(this, CaptureService::class.java)
             .setAction(CaptureService.CAPTURE)
-            .putExtra(CaptureService.PROJECTION_DATA, data))
+            .putExtra(CaptureService.PROJECTION_DATA, data)
+            .putExtra(CaptureService.TRANSLATE, translateCapture))
     }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(CaptureService.TRANSLATE, translateCapture)
+    }
+
+    private fun openModelSettings() = startActivity(Intent(this, ModelSettingsActivity::class.java))
 
     private fun toast(value: String) = Toast.makeText(this, value, Toast.LENGTH_LONG).show()
 
