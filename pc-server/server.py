@@ -7,6 +7,7 @@ import hmac
 import io
 import ipaddress
 import logging
+from logging.handlers import RotatingFileHandler
 import json
 import os
 from pathlib import Path
@@ -386,7 +387,7 @@ class CaptionHandler(BaseHTTPRequestHandler):
                 raise
             except Exception:
                 LOGGER.exception("Local model processing failed")
-                server.status("Ошибка обработки фрагмента. Подробности в окне запуска.")
+                server.status("Ошибка обработки фрагмента. Подробности в server.log.")
                 self.reply(502, {"error": "Model processing failed"})
                 return
             self.reply(200, {"text": text})
@@ -516,142 +517,28 @@ def preferred_ip():
     return ""
 
 
-def window(args):
-    import tkinter as tk
-    from tkinter import ttk
-
-    from desktop import DesktopOverlay
-
-    root = tk.Tk()
-    root.title("Перевод поверх видео · сервер ПК")
-    root.minsize(510, 250)
-    body = ttk.Frame(root, padding=18)
-    body.pack(fill="both", expand=True)
-    address = tk.StringVar(value=preferred_ip())
-    state = tk.StringVar(value="Сервер остановлен")
-    code = tk.StringVar()
-    updates = queue.Queue()
-    stop = threading.Event()
-    thread = None
-    closing = False
-    desktop = None
-    models = None
-
-    ttk.Label(body, text="IP компьютера в домашней сети (пусто — только этот ПК)").pack(anchor="w")
-    entry = ttk.Entry(body, textvariable=address)
-    entry.pack(fill="x", pady=(3, 10))
-    ttk.Label(body, textvariable=state, wraplength=480).pack(anchor="w")
-    ttk.Label(body, text="Код для поля «Код подключения» в приложении").pack(anchor="w", pady=(14, 2))
-    ttk.Entry(body, textvariable=code, state="readonly").pack(fill="x")
-    bar = ttk.Frame(body)
-    bar.pack(fill="x", pady=(14, 0))
-
-    def status(value):
-        updates.put(("status", value))
-
-    def run(ip):
-        try:
-            serve(args, ip, stop, status, lambda value: updates.put(("code", value)),
-                  lambda value: updates.put(("ready", value)))
-        except InterruptedError:
-            pass
-        except Exception as error:
-            status(str(error))
-        finally:
-            updates.put(("finished", ""))
-
-    def start():
-        nonlocal thread
-        code.set("")
-        stop.clear()
-        entry.configure(state="disabled")
-        start_button.configure(state="disabled")
-        stop_button.configure(state="normal")
-        state.set("Запуск сервера…")
-        thread = threading.Thread(target=run, args=(address.get().strip() or "127.0.0.1",))
-        thread.start()
-
-    def desktop_closed():
-        nonlocal desktop
-        desktop = None
-        desktop_button.configure(text="Перевод на этом ПК")
-
-    def toggle_desktop():
-        nonlocal desktop
-        if desktop is not None:
-            desktop.close()
-        elif models is not None:
-            desktop = DesktopOverlay(root, models, translation_pieces, desktop_closed)
-            desktop_button.configure(text="Закрыть субтитры на ПК")
-
-    def halt():
-        if desktop is not None:
-            desktop.close()
-        desktop_button.configure(state="disabled")
-        stop.set()
-        stop_button.configure(state="disabled")
-        state.set("Остановка…")
-
-    def copy():
-        if code.get():
-            root.clipboard_clear()
-            root.clipboard_append(code.get())
-
-    def close():
-        nonlocal closing
-        closing = True
-        halt()
-
-    def refresh():
-        nonlocal models
-        while not updates.empty():
-            kind, value = updates.get_nowait()
-            if kind == "status":
-                state.set(value)
-            elif kind == "code":
-                code.set(value)
-            elif kind == "ready":
-                models = value
-                if not stop.is_set():
-                    desktop_button.configure(state="normal")
-            else:
-                models = None
-                if desktop is not None:
-                    desktop.close()
-                desktop_button.configure(state="disabled")
-                code.set("")
-                entry.configure(state="normal")
-                start_button.configure(state="normal")
-                stop_button.configure(state="disabled")
-                if stop.is_set():
-                    state.set("Сервер остановлен")
-        if closing and (thread is None or not thread.is_alive()):
-            root.destroy()
-        else:
-            root.after(100, refresh)
-
-    start_button = ttk.Button(bar, text="Запустить", command=start)
-    start_button.pack(side="left")
-    stop_button = ttk.Button(bar, text="Остановить", command=halt, state="disabled")
-    stop_button.pack(side="left", padx=8)
-    ttk.Button(bar, text="Копировать код", command=copy).pack(side="right")
-    desktop_button = ttk.Button(body, text="Перевод на этом ПК", command=toggle_desktop, state="disabled")
-    desktop_button.pack(fill="x", pady=(12, 0))
-    root.protocol("WM_DELETE_WINDOW", close)
-    refresh()
-    start()
-    root.mainloop()
-
-
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--runtime", type=Path, required=True)
     parser.add_argument("--models", type=Path, required=True)
     parser.add_argument("--llama", type=Path, required=True)
     parser.add_argument("--headless", metavar="IP")
+    parser.add_argument("--ready-file", type=Path)
     args = parser.parse_args()
     if args.headless:
         stop = threading.Event()
         serve(args, args.headless, stop, print, print)
     else:
-        window(args)
+        from windows_ui import show
+
+        args.runtime.mkdir(parents=True, exist_ok=True)
+        logging.basicConfig(
+            level=logging.INFO,
+            handlers=[RotatingFileHandler(args.runtime / "server.log", maxBytes=1_000_000,
+                                          backupCount=2, encoding="utf-8")],
+        )
+        try:
+            show(args, serve, preferred_ip, translation_pieces, args.ready_file)
+        except Exception:
+            LOGGER.exception("Windows application stopped unexpectedly")
+            raise

@@ -10,6 +10,8 @@ import tkinter as tk
 import av
 import numpy as np
 
+from appearance import CANVAS, INK, MUTED, dark_title_bar
+
 
 LOGGER = logging.getLogger(__name__)
 
@@ -133,7 +135,7 @@ class DesktopCapture:
                     replace_waiting(self.text, text)
             except Exception:
                 LOGGER.exception("Local desktop recognition failed")
-                self.publish("status", "Ошибка распознавания. Подробности в окне запуска.")
+                self.publish("status", "Ошибка распознавания. Подробности в server.log.")
 
     def translate(self):
         while not self.stop.is_set():
@@ -157,7 +159,7 @@ class DesktopCapture:
                     self.publish("final", caption.strip())
             except Exception:
                 LOGGER.exception("Local desktop translation failed")
-                self.publish("status", "Ошибка перевода. Подробности в окне запуска.")
+                self.publish("status", "Ошибка перевода. Подробности в server.log.")
 
 
 class DesktopOverlay:
@@ -168,7 +170,7 @@ class DesktopOverlay:
         self.history = deque(maxlen=40)
         self.window = tk.Toplevel(parent)
         self.window.title("Субтитры · перевод на ПК")
-        self.window.configure(bg="#111b2b")
+        self.window.configure(bg=CANVAS)
         self.window.attributes("-topmost", True)
         self.window.attributes("-alpha", 0.87)
         width = min(780, self.window.winfo_screenwidth() - 48)
@@ -179,14 +181,15 @@ class DesktopOverlay:
         self.window.minsize(285, 105)
         self.window.protocol("WM_DELETE_WINDOW", self.close)
         self.caption = tk.Text(
-            self.window, bg="#111b2b", fg="#f4f7fc", borderwidth=0, highlightthickness=0,
+            self.window, bg=CANVAS, fg=INK, borderwidth=0, highlightthickness=0,
             wrap="word", padx=16, pady=10, font=("Segoe UI", 18), state="disabled",
         )
-        self.caption.tag_configure("history", foreground="#9caec6")
+        self.caption.tag_configure("history", foreground=MUTED)
         self.caption.pack(expand=True, fill="both")
         self.render("Подключение к звуку Windows…")
         self.capture = DesktopCapture(models, pieces, lambda kind, text: self.events.put((kind, text)))
         self.timer = self.window.after(30, self.refresh)
+        dark_title_bar(self.window)
 
     def render(self, active):
         self.caption.configure(state="normal")

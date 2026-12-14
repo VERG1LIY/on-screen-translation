@@ -1,3 +1,5 @@
+param([string]$ProgressFile, [string]$ReadyFile)
+
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $runtime = Join-Path $root '.local\pc-server'
@@ -17,6 +19,22 @@ $env:HF_HUB_OFFLINE = '1'
 $env:HF_HUB_DISABLE_TELEMETRY = '1'
 New-Item -ItemType Directory -Force -Path $runtime,$env:TEMP | Out-Null
 
+function Show-Stage($text) {
+    if ($ProgressFile) { Set-Content -LiteralPath $ProgressFile -Value $text -Encoding UTF8 }
+    Write-Host $text
+}
+
+function Get-Sha256($path) {
+    $stream = [IO.File]::OpenRead($path)
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        return [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '').ToLowerInvariant()
+    } finally {
+        $sha.Dispose()
+        $stream.Dispose()
+    }
+}
+
 function Install-Zip($name, $url, $sha256, $folder, $exe) {
     $destination = Join-Path $runtime $folder
     $marker = Join-Path $destination '.archive-sha256'
@@ -27,14 +45,14 @@ function Install-Zip($name, $url, $sha256, $folder, $exe) {
 
     $archive = Join-Path $runtime $name
     if (!(Test-Path -LiteralPath $archive)) {
-        Write-Host "Downloading $name"
+        Show-Stage "Downloading $name..."
         Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile "$archive.partial"
-        if ((Get-FileHash -LiteralPath "$archive.partial" -Algorithm SHA256).Hash -ne $sha256) {
+        if ((Get-Sha256 "$archive.partial") -ne $sha256) {
             throw "Hash mismatch: $name"
         }
         Move-Item -LiteralPath "$archive.partial" -Destination $archive
     }
-    if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $sha256) {
+    if ((Get-Sha256 $archive) -ne $sha256) {
         throw "Hash mismatch: $archive"
     }
     Expand-Archive -LiteralPath $archive -DestinationPath $destination -Force
@@ -45,22 +63,39 @@ function Install-Zip($name, $url, $sha256, $folder, $exe) {
 }
 
 if ($env:PROCESSOR_ARCHITECTURE -ne 'AMD64') { throw 'This launcher requires Windows x64.' }
+Show-Stage 'Checking the launcher and translation engine...'
 $uv = Install-Zip 'uv-x86_64-pc-windows-msvc.zip' 'https://github.com/astral-sh/uv/releases/download/0.9.21/uv-x86_64-pc-windows-msvc.zip' 'd27952e73183ef8f6ee8c2a50cf8b3f2e08e01b6a9279a00a85cb261ea8d8337' 'uv' 'uv.exe'
 $llama = Install-Zip 'llama-b8146-bin-win-cpu-x64.zip' 'https://github.com/ggml-org/llama.cpp/releases/download/b8146/llama-b8146-bin-win-cpu-x64.zip' 'bb0738aff3b1ad68e0df498ea81802d68e4bca17653f35c5728b786380ba53f5' 'llama-b8146' 'llama-server.exe'
 $venv = Join-Path $runtime 'venv'
 $python = Join-Path $venv 'Scripts\python.exe'
 if (!(Test-Path -LiteralPath $python)) {
+    Show-Stage 'Preparing the isolated Python environment...'
     & $uv venv --managed-python --python 3.12 $venv
     if ($LASTEXITCODE -ne 0) { throw 'Could not create the Python venv.' }
 }
 $requirements = Join-Path $PSScriptRoot 'requirements.txt'
 $stamp = Join-Path $runtime 'requirements.sha256'
-$hash = (Get-FileHash -LiteralPath $requirements -Algorithm SHA256).Hash
+$hash = Get-Sha256 $requirements
 if (!(Test-Path -LiteralPath $stamp) -or (Get-Content -Raw -LiteralPath $stamp).Trim() -ne $hash) {
+    Show-Stage 'Installing audio and model dependencies...'
     & $uv pip install --python $python --requirement $requirements
     if ($LASTEXITCODE -ne 0) { throw 'Could not install server dependencies.' }
     Set-Content -LiteralPath $stamp -Value $hash
 }
 $models = Join-Path (Split-Path -Parent $root) 'model'
+if ($ReadyFile) {
+    Show-Stage 'Opening the application...'
+    $script = Join-Path $PSScriptRoot 'server.py'
+    $pythonw = Join-Path $venv 'Scripts\pythonw.exe'
+    $arguments = '"{0}" --runtime "{1}" --models "{2}" --llama "{3}" --ready-file "{4}"' -f $script, $runtime, $models, $llama, $ReadyFile
+    $app = Start-Process -FilePath $pythonw -ArgumentList $arguments -PassThru
+    $deadline = [DateTime]::UtcNow.AddSeconds(90)
+    while (!(Test-Path -LiteralPath $ReadyFile)) {
+        if ($app.HasExited) { throw 'Application startup failed. See server.log.' }
+        if ([DateTime]::UtcNow -gt $deadline) { throw 'Application startup timed out. See server.log.' }
+        Start-Sleep -Milliseconds 120
+    }
+    exit 0
+}
 & $python (Join-Path $PSScriptRoot 'server.py') --runtime $runtime --models $models --llama $llama
 exit $LASTEXITCODE
