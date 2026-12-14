@@ -26,6 +26,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 from faster_whisper import WhisperModel
+from faster_whisper.vad import get_vad_model
 import numpy as np
 
 PORT = 8443
@@ -184,6 +185,7 @@ class Models:
         status("Загрузка модели распознавания…")
         self.whisper = WhisperModel(str(whisper), device="cpu", compute_type="int8",
                                     cpu_threads=threads, local_files_only=True)
+        get_vad_model()  # Load the detector before the server starts accepting audio.
         if stop.is_set():
             raise InterruptedError()
         with socket.socket() as available_port:
@@ -222,9 +224,17 @@ class Models:
         raise TimeoutError("Модель перевода не загрузилась за три минуты.")
 
     def recognize(self, samples):
-        segments, _ = self.whisper.transcribe(
-            samples, language="en", beam_size=1, condition_on_previous_text=False
+        segments, info = self.whisper.transcribe(
+            samples, language="en", beam_size=1, condition_on_previous_text=False,
+            vad_filter=True,
+            vad_parameters={
+                "min_speech_duration_ms": 128,
+                "min_silence_duration_ms": 300,
+                "speech_pad_ms": 160,
+            },
         )
+        if not info.duration_after_vad:
+            return ""
         return " ".join(segment.text.strip() for segment in segments).strip()
 
     def completion(self, text, stream):
