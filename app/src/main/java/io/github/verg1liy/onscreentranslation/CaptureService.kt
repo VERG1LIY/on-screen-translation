@@ -66,7 +66,7 @@ class CaptureService : Service() {
             }
             startForeground(NOTIFICATION_ID, buildNotification(notification), serviceType)
             check(Settings.canDrawOverlays(this)) { "Overlay permission missing" }
-            overlay = OverlayWindow(this, title, translate, ::endSession)
+            overlay = OverlayWindow(this, title, translate || demo, ::endSession)
                 .also { it.show() }
             isActive = true
             if (demo) showDemo(0)
@@ -115,7 +115,9 @@ class CaptureService : Service() {
         val translation = if (translate) {
             val settings = TranslationSettings.read(this)
             check(settings.isValid()) { "Invalid model settings" }
-            SpeechTranslation(settings, main) { text -> overlay?.update(text) }.also { translator = it }
+            SpeechTranslation(settings, main,
+                { text, final -> overlay?.translation(text, final) },
+                { text -> overlay?.update(text) }).also { translator = it }
         } else null
         overlay?.update(if (translate) "Включите видео с английской речью." else "Включите видео. Ожидание звука…")
         capture = PlaybackMonitor(
@@ -138,7 +140,7 @@ class CaptureService : Service() {
             "Текст обновляется по фразам.",
             "Окно можно передвинуть поверх видео."
         )
-        overlay?.update(captions[index % captions.size])
+        overlay?.translation(captions[index % captions.size], final = true)
         main.postDelayed({ showDemo((index + 1) % captions.size) }, 2600)
     }
 
@@ -258,7 +260,7 @@ private class PlaybackMonitor(
                 input.startRecording()
                 record = input
             }
-            val samples = ShortArray(PLAYBACK_SAMPLE_RATE / (if (onSamples == null) 8 else 20))
+            val samples = ShortArray(PLAYBACK_SAMPLE_RATE / (if (onSamples == null) 8 else 25))
             while (!closed) {
                 val count = input.read(samples, 0, samples.size, AudioRecord.READ_BLOCKING)
                 if (closed) break

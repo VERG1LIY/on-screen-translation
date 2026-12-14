@@ -24,20 +24,23 @@ import javax.net.ssl.SSLException
 internal class SpeechTranslation(
     private val settings: TranslationSettings,
     private val main: Handler,
-    private val showCaption: (String) -> Unit
+    private val showCaption: (String, Boolean) -> Unit,
+    private val showStatus: (String) -> Unit
 ) {
     // Keep at most one waiting fragment so live subtitles can catch up after a slow response.
-    private val worker = ThreadPoolExecutor(
+    private fun worker(name: String) = ThreadPoolExecutor(
         1, 1, 0, TimeUnit.MILLISECONDS, ArrayBlockingQueue(1),
-        { task -> Thread(task, "speech-translation") },
+        { task -> Thread(task, name) },
         ThreadPoolExecutor.DiscardOldestPolicy()
     )
+    private val recognition = worker("speech-recognition")
+    private val translation = worker("speech-translation")
     private val client = ModelClient(settings.lan)
     private val fragment = SpeechFragment(settings.lan != null, ::enqueue)
     @Volatile private var closed = false
 
     init {
-        settings.lan?.let { pc -> worker.execute { runCatching { client.prepare(pc) } } }
+        settings.lan?.let { pc -> recognition.execute { runCatching { client.prepare(pc) } } }
     }
 
     fun accept(samples: ShortArray, count: Int, level: Double) {
@@ -46,54 +49,66 @@ internal class SpeechTranslation(
 
     fun close() {
         closed = true
-        worker.shutdownNow()
+        recognition.shutdownNow()
+        translation.shutdownNow()
         client.close()
     }
 
     private fun enqueue(samples: ShortArray) {
-        worker.execute {
+        recognition.execute {
             val pc = settings.lan
-            if (pc != null) {
-                val caption = request("на ПК") { client.translateOnPc(pc, samples, ::show) }
-                if (!caption.isNullOrBlank()) show(caption)
-                return@execute
+            val recognized = request(if (pc == null) "распознавания" else "на ПК") {
+                if (pc == null) {
+                    client.transcribe(settings.speech, samples)
+                } else {
+                    client.recognizeOnPc(pc, samples) ?: run {
+                        // Older PC servers still handle the full request on one endpoint.
+                        client.captionOnPc(pc, samples, ::partial).takeIf { it.isNotBlank() }?.let(::finished)
+                        ""
+                    }
+                }
             }
-            val recognized = request("распознавания") { client.transcribe(settings.speech, samples) }
             if (recognized.isNullOrBlank() || closed) return@execute
-            val translated = request("перевода") { client.translate(settings.translation, recognized) }
-            if (!translated.isNullOrBlank()) show(translated)
+            translation.execute {
+                val translated = request(if (pc == null) "перевода" else "на ПК") {
+                    if (pc == null) client.translate(settings.translation, recognized)
+                    else client.translateOnPc(pc, recognized, ::partial)
+                }
+                if (!translated.isNullOrBlank()) finished(translated)
+            }
         }
     }
 
     private fun request(stage: String, load: () -> String): String? = try {
         load()
     } catch (error: ModelHttpException) {
-        show("Сервер $stage вернул HTTP ${error.status}. Проверьте настройки моделей.")
+        status(if (error.status == 503) "Сервер занят. Ожидание следующей фразы…"
+            else "Сервер $stage вернул HTTP ${error.status}. Проверьте настройки моделей.")
         null
     } catch (_: SSLException) {
-        show("Не удалось проверить защищённое подключение. Для ПК получите новый код подключения.")
+        status("Не удалось проверить защищённое подключение. Для ПК получите новый код подключения.")
         null
     } catch (_: IOException) {
-        show("Нет ответа от сервера $stage. Проверьте адрес и подключение.")
+        status("Нет ответа от сервера $stage. Проверьте адрес и подключение.")
         null
     } catch (_: JSONException) {
-        show("Сервер $stage вернул неподдерживаемый ответ.")
+        status("Сервер $stage вернул неподдерживаемый ответ.")
         null
     }
 
-    private fun show(value: String) {
-        main.post { if (!closed) showCaption(value) }
-    }
+    private fun partial(value: String) { main.post { if (!closed) showCaption(value, false) } }
+    private fun finished(value: String) { main.post { if (!closed) showCaption(value, true) } }
+    private fun status(value: String) { main.post { if (!closed) showStatus(value) } }
 }
 
 internal const val PLAYBACK_SAMPLE_RATE = 48_000
 
 private class SpeechFragment(private val live: Boolean, private val send: (ShortArray) -> Unit) {
-    private val maximum = PLAYBACK_SAMPLE_RATE * (if (live) 4 else 6)
-    private val minimumVoiced = PLAYBACK_SAMPLE_RATE / 4
-    private val pause = PLAYBACK_SAMPLE_RATE * (if (live) 300 else 500) / 1000
+    private val maximum = PLAYBACK_SAMPLE_RATE * (if (live) 2800 else 6000) / 1000
+    private val minimumVoiced = PLAYBACK_SAMPLE_RATE * (if (live) 160 else 250) / 1000
+    private val pause = PLAYBACK_SAMPLE_RATE * (if (live) 180 else 500) / 1000
     private val leadIn = ShortArray(PLAYBACK_SAMPLE_RATE * 150 / 1000)
-    private val buffer = ShortArray(maximum + leadIn.size)
+    private val buffer = ShortArray(maximum + PLAYBACK_SAMPLE_RATE / 20)
     private var leadInLength = 0
     private var size = 0
     private var voiced = 0
@@ -104,10 +119,11 @@ private class SpeechFragment(private val live: Boolean, private val send: (Short
         val audible = level >= 0.003
         if (size == 0) {
             if (!audible) {
-                val retained = minOf(leadInLength, leadIn.size - count)
+                val copied = minOf(count, leadIn.size)
+                val retained = minOf(leadInLength, leadIn.size - copied)
                 leadIn.copyInto(leadIn, 0, leadInLength - retained, leadInLength)
-                samples.copyInto(leadIn, retained, endIndex = count)
-                leadInLength = retained + count
+                samples.copyInto(leadIn, retained, startIndex = count - copied, endIndex = count)
+                leadInLength = retained + copied
                 return
             }
             leadIn.copyInto(buffer, endIndex = leadInLength)
@@ -138,32 +154,61 @@ private class ModelHttpException(val status: Int) : IOException()
 
 private class ModelClient(lan: LanConnection?) {
     private val pcSockets = lan?.socketFactory()
+    @Volatile
     private var pcEndpoint: ModelEndpoint? = null
+    @Volatile
+    private var legacyEndpoint: ModelEndpoint? = null
+    private val discovery = Any()
     private val lock = Any()
-    private var active: HttpURLConnection? = null
+    private val active = mutableSetOf<HttpURLConnection>()
     private var closed = false
 
     fun close() {
         val connection = synchronized(lock) {
             closed = true
-            active
+            active.toList()
         }
-        connection?.disconnect()
+        connection.forEach { it.disconnect() }
     }
 
-    fun prepare(pc: LanConnection) {
-        if (pcEndpoint == null) pcEndpoint = pc.resolve()
+    fun prepare(pc: LanConnection): ModelEndpoint = pcEndpoint ?: synchronized(discovery) {
+        pcEndpoint ?: pc.resolve().also { pcEndpoint = it }
     }
 
-    fun translateOnPc(pc: LanConnection, samples: ShortArray, publish: (String) -> Unit): String {
-        prepare(pc)
-        val endpoint = requireNotNull(pcEndpoint)
+    fun recognizeOnPc(pc: LanConnection, samples: ShortArray): String? {
+        val endpoint = prepare(pc)
+        if (legacyEndpoint === endpoint) return null
         val audio = wav(samples)
+        return try {
+            pcText(endpoint, "recognize", "audio/wav", audio)
+        } catch (error: ModelHttpException) {
+            if (error.status != 404) throw error
+            legacyEndpoint = endpoint
+            null
+        }
+    }
+
+    fun captionOnPc(pc: LanConnection, samples: ShortArray, publish: (String) -> Unit): String {
+        return pcText(prepare(pc), "caption", "audio/wav", wav(samples), publish)
+    }
+
+    fun translateOnPc(pc: LanConnection, text: String, publish: (String) -> Unit): String {
+        return pcText(prepare(pc), "translate", "text/plain; charset=utf-8",
+            text.toByteArray(Charsets.UTF_8), publish)
+    }
+
+    private fun pcText(
+        endpoint: ModelEndpoint, path: String, type: String, body: ByteArray,
+        publish: ((String) -> Unit)? = null
+    ): String {
+        val target = endpoint.copy(address = endpoint.address.substringBeforeLast('/') + "/" + path)
         try {
-            val reply = post(endpoint, "audio/wav", audio.size, paired = true, partial = publish) { it.write(audio) }
+            val reply = post(target, type, body.size, paired = true, partial = publish) { it.write(body) }
             return reply.opt("text") as? String ?: throw JSONException("Missing caption")
         } catch (error: IOException) {
-            if (error !is ModelHttpException) pcEndpoint = null
+            if (error !is ModelHttpException) synchronized(discovery) {
+                if (pcEndpoint === endpoint) pcEndpoint = null
+            }
             throw error
         }
     }
@@ -215,7 +260,7 @@ private class ModelClient(lan: LanConnection?) {
     ): JSONObject {
         val connection = synchronized(lock) {
             if (closed) throw IOException("Translation session closed")
-            (URL(endpoint.address).openConnection() as HttpURLConnection).also { active = it }
+            (URL(endpoint.address).openConnection() as HttpURLConnection).also { active.add(it) }
         }
         try {
             if (paired) {
@@ -252,7 +297,7 @@ private class ModelClient(lan: LanConnection?) {
             }
         } finally {
             connection.disconnect()
-            synchronized(lock) { active = null }
+            synchronized(lock) { active.remove(connection) }
         }
     }
 
@@ -277,7 +322,7 @@ private class ModelClient(lan: LanConnection?) {
             val now = SystemClock.uptimeMillis()
             if (now >= nextDraw && caption.isNotBlank()) {
                 publish(caption.toString().trimStart())
-                nextDraw = now + 85
+                nextDraw = now + 50
             }
         }
     }

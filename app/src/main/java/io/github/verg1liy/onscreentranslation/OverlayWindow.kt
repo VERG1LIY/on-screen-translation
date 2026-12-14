@@ -7,7 +7,9 @@ import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
-import android.text.method.ScrollingMovementMethod
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
 import android.util.DisplayMetrics
 import android.view.Gravity
 import android.view.MotionEvent
@@ -15,11 +17,12 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-class OverlayWindow(private val context: Context, title: String, scrollCaption: Boolean, stop: () -> Unit) {
+class OverlayWindow(private val context: Context, title: String, private val scrollCaption: Boolean, stop: () -> Unit) {
     private val windowManager = context.getSystemService(WindowManager::class.java)
     private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     private val background = GradientDrawable().apply { cornerRadius = context.dp(18).toFloat() }
@@ -41,10 +44,19 @@ class OverlayWindow(private val context: Context, title: String, scrollCaption: 
         textSize = 18f
         setTextColor(Palette.ink)
         setPadding(context.dp(2), 0, context.dp(8), 0)
-        if (scrollCaption) {
-            movementMethod = ScrollingMovementMethod.getInstance()
-            isVerticalScrollBarEnabled = true
-        }
+        if (scrollCaption) gravity = Gravity.BOTTOM
+    }
+    private val scroll = if (scrollCaption) ScrollView(context).apply {
+        isFillViewport = true
+        isVerticalScrollBarEnabled = true
+        addView(caption)
+    } else null
+    private val history = ArrayDeque<String>()
+    private var activeCaption = ""
+    private var finishedCaption = false
+    private var following = true
+    private val followLatest = Runnable {
+        scroll?.let { it.scrollTo(0, caption.height) }
     }
     private val params = WindowManager.LayoutParams(
         0, 0,
@@ -68,7 +80,10 @@ class OverlayWindow(private val context: Context, title: String, scrollCaption: 
             }, LinearLayout.LayoutParams(context.dp(48), context.dp(44)))
         }
         panel.addView(header)
-        panel.addView(caption, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+        panel.addView(scroll ?: caption, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+        scroll?.setOnScrollChangeListener { view, _, _, _, _ ->
+            following = !view.canScrollVertically(1)
+        }
         val resize = control("↘", "Изменить размер окна").apply {
             setOnClickListener {
                 val expanded = prefs.getInt(HEIGHT, DEFAULT_HEIGHT) < 40
@@ -110,6 +125,10 @@ class OverlayWindow(private val context: Context, title: String, scrollCaption: 
     }
 
     fun update(text: String) {
+        if (scrollCaption) {
+            render(text)
+            return
+        }
         val prior = caption.text.toString()
         if (prior == text) return
         val oldScroll = caption.scrollY
@@ -117,8 +136,33 @@ class OverlayWindow(private val context: Context, title: String, scrollCaption: 
         caption.scrollTo(0, if (text.startsWith(prior)) oldScroll else 0)
     }
 
+    fun translation(text: String, final: Boolean) {
+        if (finishedCaption) {
+            if (history.size == 60) history.removeFirst()
+            history.addLast(activeCaption)
+        }
+        activeCaption = text
+        finishedCaption = final
+        render(text)
+    }
+
+    private fun render(text: String) {
+        val content = SpannableStringBuilder()
+        history.forEach { content.append(it).append('\n') }
+        if (finishedCaption && text != activeCaption) content.append(activeCaption).append('\n')
+        if (content.isNotEmpty()) content.setSpan(
+            ForegroundColorSpan(Palette.muted), 0, content.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+        )
+        content.append(text)
+        val atBottom = following
+        caption.text = content
+        scroll?.removeCallbacks(followLatest)
+        if (atBottom) scroll?.post(followLatest)
+    }
+
     fun close() {
         prefs.unregisterOnSharedPreferenceChangeListener(listener)
+        scroll?.removeCallbacks(followLatest)
         if (attached) {
             attached = false
             windowManager.removeViewImmediate(panel)

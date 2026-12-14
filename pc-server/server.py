@@ -1,5 +1,6 @@
 import argparse
 import base64
+from contextlib import contextmanager
 import datetime as dt
 import hashlib
 import hmac
@@ -33,6 +34,7 @@ PORT = 8443
 DISCOVERY_PORT = 8444
 DISCOVERY_VERSION = 'OST2'
 MAX_AUDIO = 650_000
+MAX_TEXT = 8192
 MAX_CONNECTIONS = 8
 TLS_HANDSHAKE_TIMEOUT = 3
 HEADER_TIMEOUT = 8
@@ -170,6 +172,8 @@ def discover(sock, address, token, stop):
 
 class Models:
     def __init__(self, models, runtime, llama, stop, status):
+        self.recognition_lock = threading.Lock()
+        self.translation_lock = threading.Lock()
         whisper = models / "hf-cache" / "models--Systran--faster-distil-whisper-small.en" / "snapshots" / WHISPER_REVISION
         gguf = models / TRANSLATION_MODEL
         if not (whisper / "model.bin").is_file() or not gguf.is_file():
@@ -224,19 +228,21 @@ class Models:
         raise TimeoutError("Модель перевода не загрузилась за три минуты.")
 
     def recognize(self, samples):
-        segments, info = self.whisper.transcribe(
-            samples, language="en", beam_size=1, condition_on_previous_text=False,
-            vad_filter=True,
-            vad_parameters={
-                "min_speech_duration_ms": 128,
-                "min_silence_duration_ms": 300,
-                "speech_pad_ms": 160,
-            },
-        )
-        if not info.duration_after_vad:
-            return ""
-        return " ".join(segment.text.strip() for segment in segments).strip()
+        with self.recognition_lock:
+            segments, info = self.whisper.transcribe(
+                samples, language="en", beam_size=1, condition_on_previous_text=False,
+                vad_filter=True,
+                vad_parameters={
+                    "min_speech_duration_ms": 128,
+                    "min_silence_duration_ms": 300,
+                    "speech_pad_ms": 160,
+                },
+            )
+            if not info.duration_after_vad:
+                return ""
+            return " ".join(segment.text.strip() for segment in segments).strip()
 
+    @contextmanager
     def completion(self, text, stream):
         payload = json.dumps({
             "model": "hy-mt1.5-1.8b", "stream": stream, "cache_prompt": True, "max_tokens": 144,
@@ -246,7 +252,8 @@ class Models:
         query = request.Request(self.origin + "/v1/chat/completions", data=payload, headers={
             "Content-Type": "application/json", "Authorization": "Bearer " + self.token,
         })
-        return LOCAL_HTTP.open(query, timeout=30)
+        with self.translation_lock, LOCAL_HTTP.open(query, timeout=30) as response:
+            yield response
 
     def close(self):
         if self.llama.poll() is None:
@@ -256,6 +263,21 @@ class Models:
             except subprocess.TimeoutExpired:
                 self.llama.kill()
                 self.llama.wait()
+
+
+def translation_pieces(upstream):
+    for line in upstream:
+        if not line.startswith(b"data:"):
+            continue
+        data = line[5:].strip()
+        if data == b"[DONE]":
+            return
+        choices = json.loads(data).get("choices", [])
+        if choices:
+            piece = choices[0].get("delta", {}).get("content")
+            if piece:
+                yield piece
+    raise EOFError("Translation stream did not complete")
 
 
 class CaptionServer(ThreadingHTTPServer):
@@ -313,7 +335,7 @@ class CaptionHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         server = self.server
-        if self.path != "/v1/caption":
+        if self.path not in ("/v1/caption", "/v1/recognize", "/v1/translate"):
             self.reply(404, {"error": "Not found"})
             return
         authorization = self.headers.get("Authorization", "").encode("latin-1")
@@ -325,41 +347,49 @@ class CaptionHandler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length", "0"))
         except ValueError:
             length = 0
-        if not 44 <= length <= MAX_AUDIO or self.headers.get_content_type() != "audio/wav":
-            self.reply(400, {"error": "Expected a WAV fragment"})
+        text_only = self.path == "/v1/translate"
+        size = (1, MAX_TEXT) if text_only else (44, MAX_AUDIO)
+        mime = "text/plain" if text_only else "audio/wav"
+        if not size[0] <= length <= size[1] or self.headers.get_content_type() != mime:
+            self.reply(400, {"error": f"Expected a {mime} fragment"})
             return
         if not server.inference.acquire(blocking=False):
             self.reply(503, {"error": "Server busy"})
             return
         try:
-            audio = self.rfile.read(length)
-            if len(audio) != length or audio[:4] != b"RIFF" or audio[8:12] != b"WAVE":
-                self.reply(400, {"error": "Invalid WAV fragment"})
+            body = self.rfile.read(length)
+            if len(body) != length:
+                self.reply(400, {"error": "Incomplete fragment"})
                 return
             try:
-                samples = decode_android_wav(audio)
+                if text_only:
+                    text = body.decode("utf-8").strip()
+                else:
+                    samples = decode_android_wav(body)
             except (EOFError, ValueError, wave.Error):
-                self.reply(400, {"error": "Invalid PCM WAV fragment"})
+                self.reply(400, {"error": "Invalid fragment"})
                 return
-            streaming = CAPTION_STREAM in self.headers.get("Accept", "")
             try:
-                text = server.models.recognize(samples)
-                if text:
-                    upstream = server.models.completion(text, streaming)
-                    if not streaming:
-                        with upstream:
-                            result = json.loads(upstream.read(64 * 1024))
-                        text = result["choices"][0]["message"]["content"].strip()
+                if not text_only:
+                    text = server.models.recognize(samples)
+                if not text or self.path == "/v1/recognize":
+                    self.reply(200, {"text": text})
+                    return
+                streaming = CAPTION_STREAM in self.headers.get("Accept", "")
+                with server.models.completion(text, streaming) as upstream:
+                    if streaming:
+                        self.stream_caption(upstream)
+                        return
+                    result = json.loads(upstream.read(64 * 1024))
+                    text = result["choices"][0]["message"]["content"].strip()
+            except (BrokenPipeError, ConnectionResetError, TimeoutError):
+                raise
             except Exception:
                 LOGGER.exception("Local model processing failed")
                 server.status("Ошибка обработки фрагмента. Подробности в окне запуска.")
                 self.reply(502, {"error": "Model processing failed"})
                 return
-            if text and streaming:
-                with upstream:
-                    self.stream_caption(upstream)
-            else:
-                self.reply(200, {"text": text})
+            self.reply(200, {"text": text})
         except (BrokenPipeError, ConnectionResetError, TimeoutError):
             pass
         finally:
@@ -377,24 +407,14 @@ class CaptionHandler(BaseHTTPRequestHandler):
             self.wfile.flush()
 
         try:
-            for line in upstream:
-                if not line.startswith(b"data:"):
-                    continue
-                data = line[5:].strip()
-                if data == b"[DONE]":
-                    event({"done": True})
-                    return
-                result = json.loads(data)
-                choices = result.get("choices", [])
-                if choices:
-                    piece = choices[0].get("delta", {}).get("content")
-                    if piece:
-                        event({"delta": piece})
+            for piece in translation_pieces(upstream):
+                event({"delta": piece})
+            event({"done": True})
         except (BrokenPipeError, ConnectionResetError):
             return
-        except (OSError, ValueError, KeyError, TypeError):
+        except (OSError, EOFError, ValueError, KeyError, TypeError):
             LOGGER.exception("Local translation stream failed")
-        event({"error": "Translation stream did not complete"})
+            event({"error": "Translation stream did not complete"})
 
     def reply(self, status, value):
         body = json.dumps(value, ensure_ascii=False).encode("utf-8")
@@ -409,19 +429,25 @@ class CaptionHandler(BaseHTTPRequestHandler):
         pass
 
 
-def serve(args, ip, stop, status, publish):
+def serve(args, ip, stop, status, publish, ready=lambda _model: None):
     address = ipaddress.IPv4Address(ip)
     if not any(address in network for network in LOCAL_NETWORKS):
         raise ValueError("Укажите IPv4-адрес компьютера в домашней сети.")
     tls, token, code = server_identity(args.runtime, address)
     with CaptionServer((str(address), PORT), tls) as server:
         server.authorization = ("Bearer " + token).encode("ascii")
-        server.inference = threading.BoundedSemaphore()
+        server.inference = threading.BoundedSemaphore(3)
         server.status = status
         server.models = Models(args.models, args.runtime, args.llama, stop, status)
         try:
             server.timeout = 0.3
             if not stop.is_set():
+                ready(server.models)
+                if address.is_loopback:
+                    status("Готово · перевод на этом ПК")
+                    while not stop.is_set():
+                        server.handle_request()
+                    return
                 with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as discovery:
                     try:
                         discovery.bind(("", DISCOVERY_PORT))
@@ -494,23 +520,24 @@ def window(args):
     import tkinter as tk
     from tkinter import ttk
 
+    from desktop import DesktopOverlay
+
     root = tk.Tk()
     root.title("Перевод поверх видео · сервер ПК")
     root.minsize(510, 250)
     body = ttk.Frame(root, padding=18)
     body.pack(fill="both", expand=True)
     address = tk.StringVar(value=preferred_ip())
-    state = tk.StringVar(value=(
-        "Сервер остановлен" if address.get()
-        else "Введите IPv4 компьютера в домашней сети и нажмите «Запустить»."
-    ))
+    state = tk.StringVar(value="Сервер остановлен")
     code = tk.StringVar()
     updates = queue.Queue()
     stop = threading.Event()
     thread = None
     closing = False
+    desktop = None
+    models = None
 
-    ttk.Label(body, text="IP компьютера в домашней сети").pack(anchor="w")
+    ttk.Label(body, text="IP компьютера в домашней сети (пусто — только этот ПК)").pack(anchor="w")
     entry = ttk.Entry(body, textvariable=address)
     entry.pack(fill="x", pady=(3, 10))
     ttk.Label(body, textvariable=state, wraplength=480).pack(anchor="w")
@@ -524,7 +551,8 @@ def window(args):
 
     def run(ip):
         try:
-            serve(args, ip, stop, status, lambda value: updates.put(("code", value)))
+            serve(args, ip, stop, status, lambda value: updates.put(("code", value)),
+                  lambda value: updates.put(("ready", value)))
         except InterruptedError:
             pass
         except Exception as error:
@@ -540,10 +568,26 @@ def window(args):
         start_button.configure(state="disabled")
         stop_button.configure(state="normal")
         state.set("Запуск сервера…")
-        thread = threading.Thread(target=run, args=(address.get().strip(),))
+        thread = threading.Thread(target=run, args=(address.get().strip() or "127.0.0.1",))
         thread.start()
 
+    def desktop_closed():
+        nonlocal desktop
+        desktop = None
+        desktop_button.configure(text="Перевод на этом ПК")
+
+    def toggle_desktop():
+        nonlocal desktop
+        if desktop is not None:
+            desktop.close()
+        elif models is not None:
+            desktop = DesktopOverlay(root, models, translation_pieces, desktop_closed)
+            desktop_button.configure(text="Закрыть субтитры на ПК")
+
     def halt():
+        if desktop is not None:
+            desktop.close()
+        desktop_button.configure(state="disabled")
         stop.set()
         stop_button.configure(state="disabled")
         state.set("Остановка…")
@@ -559,13 +603,22 @@ def window(args):
         halt()
 
     def refresh():
+        nonlocal models
         while not updates.empty():
             kind, value = updates.get_nowait()
             if kind == "status":
                 state.set(value)
             elif kind == "code":
                 code.set(value)
+            elif kind == "ready":
+                models = value
+                if not stop.is_set():
+                    desktop_button.configure(state="normal")
             else:
+                models = None
+                if desktop is not None:
+                    desktop.close()
+                desktop_button.configure(state="disabled")
                 code.set("")
                 entry.configure(state="normal")
                 start_button.configure(state="normal")
@@ -582,10 +635,11 @@ def window(args):
     stop_button = ttk.Button(bar, text="Остановить", command=halt, state="disabled")
     stop_button.pack(side="left", padx=8)
     ttk.Button(bar, text="Копировать код", command=copy).pack(side="right")
+    desktop_button = ttk.Button(body, text="Перевод на этом ПК", command=toggle_desktop, state="disabled")
+    desktop_button.pack(fill="x", pady=(12, 0))
     root.protocol("WM_DELETE_WINDOW", close)
     refresh()
-    if address.get():
-        start()
+    start()
     root.mainloop()
 
 
