@@ -9,7 +9,9 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.view.Gravity
 import android.widget.Button
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.TextView
@@ -36,8 +38,18 @@ class MainActivity : Activity() {
 
         val ui = AppUi(this)
         val content = ui.page()
-        ui.add(content, ui.text("Перевод поверх видео", 30f, bold = true))
-        ui.add(content, ui.text("Английская речь → русские субтитры", 16f, Palette.muted), 4)
+        val header = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            addView(ImageView(this@MainActivity).apply {
+                setImageResource(R.drawable.brand_mark)
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }, LinearLayout.LayoutParams(dp(54), dp(54)).apply { marginEnd = dp(12) })
+            addView(ui.column().apply {
+                ui.add(this, ui.text("Перевод поверх видео", 26f, bold = true))
+                ui.add(this, ui.text("Английская речь → русские субтитры", 15f, Palette.muted), 3)
+            }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        }
+        ui.add(content, header)
 
         val session = ui.card()
         sessionStatus = ui.text("Перевод выключен", 19f, bold = true)

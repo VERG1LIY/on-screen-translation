@@ -7,6 +7,7 @@ from tkinter import ttk
 
 from appearance import ACCENT, CANVAS, CARD, CONTROL, INK, MUTED, ON_ACCENT, OUTLINE, dark_title_bar
 from desktop import DesktopOverlay
+from logo import brand_image
 
 
 LOGGER = logging.getLogger(__name__)
@@ -14,16 +15,8 @@ LOGGER = logging.getLogger(__name__)
 
 def start_tray(events):
     import pystray
-    from PIL import Image, ImageDraw
-
-    image = Image.new("RGBA", (64, 64))
-    icon_draw = ImageDraw.Draw(image)
-    icon_draw.rounded_rectangle((2, 2, 62, 62), radius=13, fill=CARD, outline=OUTLINE, width=2)
-    icon_draw.rounded_rectangle((11, 16, 53, 47), radius=6, fill=ACCENT)
-    icon_draw.rounded_rectangle((18, 26, 46, 30), radius=2, fill=ON_ACCENT)
-    icon_draw.rounded_rectangle((18, 34, 39, 38), radius=2, fill=ON_ACCENT)
     icon = pystray.Icon(
-        "on-screen-translation", image, "Перевод поверх видео",
+        "on-screen-translation", brand_image(64), "Перевод поверх видео",
         menu=pystray.Menu(
             pystray.MenuItem("Открыть окно", lambda: events.put(("restore", None)), default=True),
             pystray.MenuItem("Перевод на этом ПК", lambda: events.put(("desktop", None))),
@@ -52,12 +45,16 @@ def start_tray(events):
 
 
 def show(args, serve, preferred_ip, translation_pieces, ready_file=None):
+    from PIL import ImageTk
+
     root = tk.Tk()
     root.withdraw()
     root.title("Перевод поверх видео")
     root.configure(background=CANVAS)
     root.geometry("642x548")
     root.minsize(568, 520)
+    window_icon = ImageTk.PhotoImage(brand_image(64), master=root)
+    root.iconphoto(True, window_icon)
 
     style = ttk.Style(root)
     style.theme_use("clam")
@@ -94,8 +91,14 @@ def show(args, serve, preferred_ip, translation_pieces, ready_file=None):
 
     body = tk.Frame(root, background=CANVAS)
     body.pack(fill="both", expand=True, padx=24, pady=18)
-    label(body, "Перевод поверх видео", size=22, medium=True).pack(fill="x")
-    label(body, "Английская речь → русские субтитры", color=MUTED).pack(fill="x", pady=(1, 13))
+    header = tk.Frame(body, background=CANVAS)
+    header.pack(fill="x", pady=(0, 13))
+    logo = ImageTk.PhotoImage(brand_image(54), master=root)
+    tk.Label(header, image=logo, background=CANVAS, borderwidth=0).pack(side="left", padx=(0, 12))
+    title = tk.Frame(header, background=CANVAS)
+    title.pack(side="left", fill="x", expand=True)
+    label(title, "Перевод поверх видео", size=22, medium=True).pack(fill="x")
+    label(title, "Английская речь → русские субтитры", color=MUTED).pack(fill="x", pady=(1, 0))
 
     status_card = tk.Frame(body, background=CARD, highlightbackground=OUTLINE, highlightthickness=1,
                            padx=15, pady=10)

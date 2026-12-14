@@ -6,7 +6,7 @@ using System.Windows.Forms;
 
 [assembly: AssemblyTitle("Перевод поверх видео")]
 [assembly: AssemblyProduct("Перевод поверх видео")]
-[assembly: AssemblyVersion("0.5.1.0")]
+[assembly: AssemblyVersion("0.5.2.0")]
 
 internal static class StartServer
 {
