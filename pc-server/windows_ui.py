@@ -8,6 +8,7 @@ from tkinter import ttk
 from appearance import ACCENT, CANVAS, CARD, CONTROL, INK, MUTED, ON_ACCENT, OUTLINE, dark_title_bar
 from desktop import DesktopOverlay
 from logo import brand_image
+from performance import save_preferences
 
 
 LOGGER = logging.getLogger(__name__)
@@ -51,7 +52,7 @@ def show(args, serve, preferred_ip, translation_pieces, ready_file=None):
     root.withdraw()
     root.title("Перевод поверх видео")
     root.configure(background=CANVAS)
-    root.geometry("642x548")
+    root.geometry("680x680")
     root.minsize(568, 520)
     window_icon = ImageTk.PhotoImage(brand_image(64), master=root)
     root.iconphoto(True, window_icon)
@@ -75,6 +76,9 @@ def show(args, serve, preferred_ip, translation_pieces, ready_file=None):
     address = tk.StringVar(value=preferred_ip())
     state = tk.StringVar(value="Сервер остановлен")
     code = tk.StringVar()
+    backend = tk.StringVar(value=args.backend)
+    profile = tk.StringVar(value=args.profile)
+    verify = tk.BooleanVar(value=args.force_verify)
     phase = tk.StringVar(value="Остановлен")
     updates = queue.SimpleQueue()
     stop = threading.Event()
@@ -134,6 +138,19 @@ def show(args, serve, preferred_ip, translation_pieces, ready_file=None):
     copy_button = ttk.Button(code_row, text="Копировать", command=copy, style="Panel.TButton", state="disabled")
     copy_button.pack(side="right", padx=(8, 0))
 
+    controls = tk.Frame(body, background=CARD, padx=15, pady=10)
+    controls.pack(fill="x", pady=(11, 0))
+    label(controls, "Translation engine (Whisper: CPU)", size=11, medium=True).pack(anchor="w")
+    engine_select = ttk.Combobox(controls, textvariable=backend, values=("cpu", "gpu"), state="readonly")
+    engine_select.pack(fill="x", pady=(3, 5))
+    label(controls, "Subtitle mode: quality 2.6s / fast 2.0s / ultra 1.5s", size=10).pack(anchor="w")
+    profile_select = ttk.Combobox(controls, textvariable=profile, values=("quality", "fast", "ultra"), state="readonly")
+    profile_select.pack(fill="x", pady=(3, 0))
+    verify_check = ttk.Checkbutton(controls, text="Full SHA-256 check at next start", variable=verify)
+    verify_check.pack(anchor="w")
+    engine_label = label(controls, "", color=MUTED, size=10)
+    engine_label.pack(anchor="w")
+
     def status(value):
         updates.put(("status", value))
 
@@ -153,6 +170,12 @@ def show(args, serve, preferred_ip, translation_pieces, ready_file=None):
         nonlocal thread
         code.set("")
         stop.clear()
+        args.backend, args.profile, args.force_verify = backend.get(), profile.get(), verify.get()
+        save_preferences(args.runtime, args.backend, args.profile)
+        verify.set(False)
+        engine_select.configure(state="disabled")
+        profile_select.configure(state="disabled")
+        verify_check.configure(state="disabled")
         entry.configure(state="disabled")
         start_button.configure(state="disabled")
         stop_button.configure(state="normal")
@@ -222,6 +245,7 @@ def show(args, serve, preferred_ip, translation_pieces, ready_file=None):
                 copy_button.configure(state="normal")
             elif kind == "ready":
                 models = value
+                engine_label.configure(text=f"Active: {models.backend_detail}; Whisper: CPU")
                 progress.stop()
                 if not stop.is_set():
                     phase.set("Готово")
@@ -231,6 +255,9 @@ def show(args, serve, preferred_ip, translation_pieces, ready_file=None):
                 state.set(value)
             elif kind == "finished":
                 models = None
+                engine_select.configure(state="readonly")
+                profile_select.configure(state="readonly")
+                verify_check.configure(state="normal")
                 if desktop is not None:
                     desktop.close()
                 progress.stop()
@@ -254,6 +281,8 @@ def show(args, serve, preferred_ip, translation_pieces, ready_file=None):
                 toggle_desktop()
             elif kind == "exit":
                 exit_app()
+        if models is not None:
+            engine_label.configure(text=f"Active: {models.backend_detail}; Whisper: CPU")
         if closing and (thread is None or not thread.is_alive()):
             root.destroy()
         else:

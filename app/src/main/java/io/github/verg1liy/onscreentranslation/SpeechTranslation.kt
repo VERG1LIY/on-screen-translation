@@ -36,7 +36,7 @@ internal class SpeechTranslation(
     private val recognition = worker("speech-recognition")
     private val translation = worker("speech-translation")
     private val client = ModelClient(settings.lan)
-    private val fragment = SpeechFragment(settings.lan != null, ::enqueue)
+    private val fragment = SpeechFragmenter(settings.lan != null, settings.lanPreset, ::enqueue)
     @Volatile private var closed = false
 
     init {
@@ -101,54 +101,7 @@ internal class SpeechTranslation(
     private fun status(value: String) { main.post { if (!closed) showStatus(value) } }
 }
 
-internal const val PLAYBACK_SAMPLE_RATE = 48_000
-
-private class SpeechFragment(private val live: Boolean, private val send: (ShortArray) -> Unit) {
-    private val maximum = PLAYBACK_SAMPLE_RATE * (if (live) 2800 else 6000) / 1000
-    private val minimumVoiced = PLAYBACK_SAMPLE_RATE * (if (live) 160 else 250) / 1000
-    private val pause = PLAYBACK_SAMPLE_RATE * (if (live) 180 else 500) / 1000
-    private val leadIn = ShortArray(PLAYBACK_SAMPLE_RATE * 150 / 1000)
-    private val buffer = ShortArray(maximum + PLAYBACK_SAMPLE_RATE / 20)
-    private var leadInLength = 0
-    private var size = 0
-    private var voiced = 0
-    private var silence = 0
-
-    // Called on the playback recording thread before the buffer is reused.
-    fun accept(samples: ShortArray, count: Int, level: Double) {
-        val audible = level >= 0.003
-        if (size == 0) {
-            if (!audible) {
-                val copied = minOf(count, leadIn.size)
-                val retained = minOf(leadInLength, leadIn.size - copied)
-                leadIn.copyInto(leadIn, 0, leadInLength - retained, leadInLength)
-                samples.copyInto(leadIn, retained, startIndex = count - copied, endIndex = count)
-                leadInLength = retained + copied
-                return
-            }
-            leadIn.copyInto(buffer, endIndex = leadInLength)
-            size = leadInLength
-        }
-        samples.copyInto(buffer, destinationOffset = size, endIndex = count)
-        size += count
-        if (audible) {
-            voiced += count
-            silence = 0
-        } else {
-            silence += count
-        }
-        if (silence >= pause || size >= maximum) {
-            if (voiced >= minimumVoiced) {
-                val trailing = if (live) (silence - PLAYBACK_SAMPLE_RATE / 8).coerceAtLeast(0) else 0
-                send(buffer.copyOf(size - trailing))
-            }
-            size = 0
-            voiced = 0
-            silence = 0
-            leadInLength = 0
-        }
-    }
-}
+internal const val PLAYBACK_SAMPLE_RATE = SpeechFragmenter.RATE
 
 private class ModelHttpException(val status: Int) : IOException()
 

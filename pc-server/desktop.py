@@ -10,6 +10,7 @@ import tkinter as tk
 import av
 import numpy as np
 
+from performance import PROFILES
 from appearance import CANVAS, INK, MUTED, dark_title_bar
 
 
@@ -28,7 +29,8 @@ def replace_waiting(items, value):
 
 
 class SpeechFragment:
-    def __init__(self, rate, publish):
+    def __init__(self, rate, publish, profile="quality"):
+        self.maximum, self.pause = PROFILES[profile]
         self.rate = rate
         self.publish = publish
         self.leading = deque(maxlen=4)
@@ -52,7 +54,7 @@ class SpeechFragment:
             self.silence = 0
         else:
             self.silence += pcm.size
-        if self.silence >= self.rate * 0.15 or self.size >= self.rate * 2.6:
+        if self.silence >= self.rate * self.pause or self.size >= self.rate * self.maximum:
             self.flush()
 
     def flush(self):
@@ -90,7 +92,7 @@ class DesktopCapture:
                 device = engine.get_default_wasapi_loopback()
                 channels = int(device["maxInputChannels"])
                 rate = int(device["defaultSampleRate"])
-                fragment = SpeechFragment(rate, lambda pcm: replace_waiting(self.audio, (pcm, rate)))
+                fragment = SpeechFragment(rate, lambda pcm: replace_waiting(self.audio, (pcm, rate)), self.models.profile)
                 fragment_lock = threading.Lock()
                 last_audio = time.monotonic()
 
@@ -116,7 +118,7 @@ class DesktopCapture:
                         if not stream.is_active():
                             raise OSError("WASAPI capture stopped")
                         with fragment_lock:
-                            if fragment.blocks and time.monotonic() - last_audio >= 0.15:
+                            if fragment.blocks and time.monotonic() - last_audio >= fragment.pause:
                                 fragment.flush()
         except Exception:
             LOGGER.exception("Windows playback capture failed")

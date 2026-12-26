@@ -21,7 +21,8 @@ import threading
 import time
 import wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib import request
+from urllib import request, error
+from performance import PROFILES, verify_model, read_preferences
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -172,18 +173,18 @@ def discover(sock, address, token, stop):
 
 
 class Models:
-    def __init__(self, models, runtime, llama, stop, status):
+    def __init__(self, models, runtime, llama, stop, status, *, backend='cpu',
+                 gpu_llama=None, force_verify=False, profile='quality'):
         self.recognition_lock = threading.Lock()
         self.translation_lock = threading.Lock()
         whisper = models / "hf-cache" / "models--Systran--faster-distil-whisper-small.en" / "snapshots" / WHISPER_REVISION
         gguf = models / TRANSLATION_MODEL
         if not (whisper / "model.bin").is_file() or not gguf.is_file():
             raise FileNotFoundError(f"Модели не найдены в {models}")
-        status("Проверка модели перевода…")
-        with gguf.open("rb") as model:
-            digest = hashlib.file_digest(model, "sha256").hexdigest()
-        if digest != TRANSLATION_MODEL_SHA256:
-            raise ValueError(f"{gguf.name}: SHA-256 не совпадает. Скачайте оригинальную модель Tencent.")
+        status("Checking translation model SHA-256...")
+        cached = verify_model(gguf, TRANSLATION_MODEL_SHA256,
+                              runtime / "translation-model.sha256.json", force_verify)
+        LOGGER.info("Translation model SHA-256: %s", "cached" if cached else "verified")
         if stop.is_set():
             raise InterruptedError()
         threads = max(1, min(4, (os.cpu_count() or 2) // 2))
@@ -193,25 +194,69 @@ class Models:
         get_vad_model()  # Load the detector before the server starts accepting audio.
         if stop.is_set():
             raise InterruptedError()
+        self.runtime, self.gguf, self.threads = runtime, gguf, threads
+        self.cpu_llama, self.stop, self.status = llama, stop, status
+        self.profile = profile
+        self.llama = None
+        self.backend = "cpu"
+        self.backend_detail = "CPU"
+        if backend == "gpu":
+            try:
+                if gpu_llama is None or not gpu_llama.is_file():
+                    raise FileNotFoundError("Run Enable-GPU.cmd first.")
+                result = subprocess.run(
+                    [str(gpu_llama), "--list-devices"], cwd=gpu_llama.parent,
+                    capture_output=True, text=True, errors="replace", timeout=15,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+                import re
+                match = re.search(r"\b(Vulkan[0-9]+)\s*:", result.stdout + result.stderr)
+                if result.returncode or match is None:
+                    raise RuntimeError("No compatible Vulkan device")
+                self.start_engine(gpu_llama, match.group(1))
+                self.backend = "gpu"
+                self.backend_detail = f"GPU ({match.group(1)})"
+            except InterruptedError:
+                raise
+            except Exception:
+                LOGGER.exception("GPU unavailable; falling back to CPU")
+                self.start_cpu_fallback()
+        else:
+            self.start_engine(llama)
+        status(f"Translation: {self.backend_detail}; Whisper: CPU")
+
+    def start_engine(self, executable, device=None):
+        if self.stop.is_set():
+            raise InterruptedError()
         with socket.socket() as available_port:
             available_port.bind(("127.0.0.1", 0))
             port = available_port.getsockname()[1]
         self.origin = f"http://127.0.0.1:{port}"
         self.token = secrets.token_urlsafe(24)
-        status("Загрузка модели перевода…")
-        with (runtime / "llama.log").open("wb") as log:
+        options = ["--device", device, "--n-gpu-layers", "99"] if device else ["--n-gpu-layers", "0"]
+        self.status("Loading translation model: " + ("GPU" if device else "CPU"))
+        logfile = self.runtime / ("llama-gpu.log" if device else "llama.log")
+        with logfile.open("wb") as log:
             self.llama = subprocess.Popen(
-                [str(llama), "-m", str(gguf), "--host", "127.0.0.1", "--port", str(port),
-                 "--ctx-size", "2048", "--threads", str(threads), "--parallel", "1",
-                 "--alias", "hy-mt1.5-1.8b", "--jinja", "--api-key", self.token],
-                cwd=runtime, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                [str(executable), "-m", str(self.gguf), "--host", "127.0.0.1", "--port", str(port),
+                 "--ctx-size", "2048", "--threads", str(self.threads), "--parallel", "1",
+                 "--alias", "hy-mt1.5-1.8b", "--jinja", "--api-key", self.token, *options],
+                cwd=self.runtime, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
         try:
-            self.wait_until_ready(stop)
+            self.wait_until_ready(self.stop)
         except BaseException:
             self.close()
             raise
+
+    def start_cpu_fallback(self):
+        self.close()
+        self.backend = "cpu"
+        self.backend_detail = "CPU (GPU unavailable)"
+        self.status("GPU unavailable; loading CPU fallback...")
+        self.start_engine(self.cpu_llama)
+
 
     def wait_until_ready(self, stop):
         deadline = time.monotonic() + 180
@@ -250,14 +295,28 @@ class Models:
             "temperature": 0.3,
             "messages": [{"role": "system", "content": SYSTEM_MESSAGE}, {"role": "user", "content": text}],
         }).encode("utf-8")
-        query = request.Request(self.origin + "/v1/chat/completions", data=payload, headers={
-            "Content-Type": "application/json", "Authorization": "Bearer " + self.token,
-        })
-        with self.translation_lock, LOCAL_HTTP.open(query, timeout=30) as response:
-            yield response
+        def open_response():
+            query = request.Request(self.origin + "/v1/chat/completions", data=payload, headers={
+                "Content-Type": "application/json", "Authorization": "Bearer " + self.token,
+            })
+            return LOCAL_HTTP.open(query, timeout=30)
+
+        with self.translation_lock:
+            try:
+                response = open_response()
+            except (OSError, error.URLError) as exc:
+                if self.backend != "gpu" or (isinstance(exc, error.HTTPError) and exc.code < 500):
+                    raise
+                LOGGER.warning("GPU request failed before response; switching to CPU")
+                self.start_cpu_fallback()
+                response = open_response()
+            with response:
+                # A partially delivered stream is not replayed; if GPU exits the
+                # following request will get CPU fallback, avoiding duplicate captions.
+                yield response
 
     def close(self):
-        if self.llama.poll() is None:
+        if self.llama is not None and self.llama.poll() is None:
             self.llama.terminate()
             try:
                 self.llama.wait(timeout=5)
@@ -439,7 +498,9 @@ def serve(args, ip, stop, status, publish, ready=lambda _model: None):
         server.authorization = ("Bearer " + token).encode("ascii")
         server.inference = threading.BoundedSemaphore(3)
         server.status = status
-        server.models = Models(args.models, args.runtime, args.llama, stop, status)
+        server.models = Models(args.models, args.runtime, args.llama, stop, status,
+                               backend=args.backend, gpu_llama=args.gpu_llama,
+                               force_verify=args.force_verify, profile=args.profile)
         try:
             server.timeout = 0.3
             if not stop.is_set():
@@ -522,10 +583,22 @@ if __name__ == "__main__":
     parser.add_argument("--runtime", type=Path, required=True)
     parser.add_argument("--models", type=Path, required=True)
     parser.add_argument("--llama", type=Path, required=True)
+    parser.add_argument("--gpu-llama", type=Path)
+    parser.add_argument("--backend", choices=("cpu", "gpu"))
+    parser.add_argument("--profile", choices=tuple(PROFILES))
+    parser.add_argument("--force-verify", action="store_true")
+    parser.add_argument("--verify-only", action="store_true")
     parser.add_argument("--headless", metavar="IP")
     parser.add_argument("--ready-file", type=Path)
     args = parser.parse_args()
-    if args.headless:
+    saved = read_preferences(args.runtime)
+    args.backend = args.backend or saved["backend"]
+    args.profile = args.profile or saved["profile"]
+    if args.verify_only:
+        cached = verify_model(args.models / TRANSLATION_MODEL, TRANSLATION_MODEL_SHA256,
+                              args.runtime / "translation-model.sha256.json", args.force_verify)
+        print("SHA-256 cached" if cached else "SHA-256 verified")
+    elif args.headless:
         stop = threading.Event()
         serve(args, args.headless, stop, print, print)
     else:

@@ -8,6 +8,8 @@ import android.view.View
 import android.content.res.ColorStateList
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.RadioButton
+import android.widget.RadioGroup
 import java.net.URI
 
 internal data class ModelEndpoint(val address: String, val model: String, val key: String) {
@@ -31,7 +33,8 @@ internal data class ModelEndpoint(val address: String, val model: String, val ke
 internal data class TranslationSettings(
     val speech: ModelEndpoint,
     val translation: ModelEndpoint,
-    val lan: LanConnection? = null
+    val lan: LanConnection? = null,
+    val lanPreset: SpeechFragmenter.Preset = SpeechFragmenter.Preset.ORIGINAL
 ) {
     fun isValid(): Boolean = lan != null || (speech.isValid() && translation.isValid())
     fun save(context: Context) {
@@ -53,8 +56,9 @@ internal data class TranslationSettings(
         fun savedLanCode(context: Context): String =
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("lan_code", "").orEmpty()
 
-        fun saveLan(context: Context, code: String, ip: String) {
+        fun saveLan(context: Context, code: String, ip: String, preset: SpeechFragmenter.Preset) {
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                .putString("lan_window", preset.name)
                 .putString("lan_code", code)
                 .putString("lan_ip", ip)
                 .apply()
@@ -70,7 +74,8 @@ internal data class TranslationSettings(
             val lan = LanConnection.parse(
                 savedLanCode(context), prefs.getString("lan_ip", "").orEmpty()
             )
-            return TranslationSettings(endpoint("speech"), endpoint("translation"), lan)
+            return TranslationSettings(endpoint("speech"), endpoint("translation"), lan,
+                SpeechFragmenter.Preset.restore(prefs.getString("lan_window", null)))
         }
     }
 }
@@ -121,6 +126,27 @@ class ModelSettingsActivity : Activity() {
             if (saved.lan == null) "Запустите сервер на ПК и введите код из его окна." else "Код сохранён. ПК найдётся в домашней сети.",
             14f, Palette.muted
         ), 5)
+        // This preference is LAN-only; external API fragment sizes remain unchanged.
+        lanPreset = if (savedInstanceState?.containsKey("lan_window") == true)
+            SpeechFragmenter.Preset.restore(savedInstanceState.getString("lan_window")) else saved.lanPreset
+        ui.add(lanCard, ui.text("Длина фразы для субтитров", 16f, bold = true), 12)
+        val windows = RadioGroup(this)
+        listOf(
+            SpeechFragmenter.Preset.BALANCED to "Сбалансированный: ищет паузу с 2 с, предел 2,8 с",
+            SpeechFragmenter.Preset.FAST to "Быстрый: с 1,5 с, предел 2 с. Может разбивать слова",
+            SpeechFragmenter.Preset.ORIGINAL to "Прежний режим (по умолчанию): до 2,8 с"
+        ).forEach { (preset, label) ->
+            val option = RadioButton(this).apply {
+                id = View.generateViewId()
+                text = label
+                setTextColor(Palette.ink)
+                minHeight = dp(48)
+            }
+            windows.addView(option)
+            if (preset == lanPreset) windows.check(option.id)
+            option.setOnCheckedChangeListener { _, checked -> if (checked) lanPreset = preset }
+        }
+        ui.add(lanCard, windows, 4)
         val secret = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
         val uri = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
         val pairing = field(lanCard, R.id.lan_code, "Код подключения", "", secret, "OST2.…")
@@ -138,7 +164,7 @@ class ModelSettingsActivity : Activity() {
                     pairing.requestFocus()
                 }
                 else -> {
-                    TranslationSettings.saveLan(this, code, ip)
+                    TranslationSettings.saveLan(this, code, ip, lanPreset)
                     finish()
                 }
             }
@@ -167,6 +193,7 @@ class ModelSettingsActivity : Activity() {
         select(lanCard, apiCard, tabs, savedInstanceState?.getBoolean("lan_tab") ?: (saved.lan != null || !saved.isValid()))
     }
 
+    private var lanPreset = SpeechFragmenter.Preset.ORIGINAL
     private var lanSelected = true
 
     private fun select(lan: View, api: View, tabs: LinearLayout, showLan: Boolean) {
@@ -185,6 +212,7 @@ class ModelSettingsActivity : Activity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putBoolean("lan_tab", lanSelected)
+        outState.putString("lan_window", lanPreset.name)
     }
 
     private fun reportInvalid(address: EditText, model: EditText, key: EditText, endpoint: ModelEndpoint) {
