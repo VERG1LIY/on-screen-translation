@@ -34,7 +34,7 @@ class OverlayWindow(private val context: Context, title: String, private val scr
     private val grip = TextView(context).apply {
         text = title
         textSize = 13f
-        setTextColor(Palette.accent)
+        setTextColor(if (android.os.Build.VERSION.SDK_INT >= 31) context.getColor(android.R.color.system_accent1_200) else Color.rgb(180,251,197))
         typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         gravity = Gravity.CENTER_VERTICAL
         isSingleLine = true
@@ -42,7 +42,7 @@ class OverlayWindow(private val context: Context, title: String, private val scr
     }
     private val caption = TextView(context).apply {
         textSize = 18f
-        setTextColor(Palette.ink)
+        setTextColor(Color.rgb(243,248,249))
         setPadding(context.dp(2), 0, context.dp(8), 0)
         if (scrollCaption) gravity = Gravity.BOTTOM
     }
@@ -103,7 +103,7 @@ class OverlayWindow(private val context: Context, title: String, private val scr
         contentDescription = label
         textSize = 24f
         gravity = Gravity.CENTER
-        setTextColor(Palette.muted)
+        setTextColor(Color.rgb(192,207,208))
     }
 
     fun show() {
@@ -152,7 +152,7 @@ class OverlayWindow(private val context: Context, title: String, private val scr
         history.forEach { content.append(it).append('\n') }
         if (finishedCaption && text != activeCaption) content.append(activeCaption).append('\n')
         if (content.isNotEmpty()) content.setSpan(
-            ForegroundColorSpan(Palette.muted), 0, content.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+            ForegroundColorSpan(Color.rgb(192,207,208)), 0, content.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
         )
         content.append(text)
         val atBottom = following

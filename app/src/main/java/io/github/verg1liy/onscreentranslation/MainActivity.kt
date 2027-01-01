@@ -127,6 +127,8 @@ class MainActivity : Activity() {
         label.text = "$title · $current%"
         ui.add(content, label, 11)
         val slider = SeekBar(this).apply {
+            progressTintList = android.content.res.ColorStateList.valueOf(Palette.accent)
+            thumbTintList = progressTintList
             contentDescription = title
             this.min = min
             this.max = max

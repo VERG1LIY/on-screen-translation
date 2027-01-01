@@ -24,15 +24,50 @@ import android.widget.ScrollView
 import android.widget.TextView
 
 internal object Palette {
-    val canvas = Color.parseColor("#101A1F")
-    val card = Color.parseColor("#243337")
-    val control = Color.parseColor("#34464B")
-    val outline = Color.parseColor("#4D6264")
-    val ink = Color.parseColor("#F3F8F9")
-    val muted = Color.parseColor("#C0CFD0")
-    val accent = Color.parseColor("#B4FBC5")
-    val onAccent = Color.parseColor("#0D301B")
-    val lilac = Color.parseColor("#D8CAEF")
+    var canvas = 0
+    var card = 0
+    var control = 0
+    var outline = 0
+    var ink = 0
+    var muted = 0
+    var accent = 0
+    var onAccent = 0
+    var lilac = 0
+
+    fun follow(activity: Activity) {
+        val night = activity.resources.configuration.uiMode and
+            android.content.res.Configuration.UI_MODE_NIGHT_MASK == android.content.res.Configuration.UI_MODE_NIGHT_YES
+        if (android.os.Build.VERSION.SDK_INT >= 31) {
+            fun tone(dark: Int, light: Int) = activity.getColor(if (night) dark else light)
+            canvas = tone(android.R.color.system_neutral1_900, android.R.color.system_neutral1_50)
+            card = tone(android.R.color.system_neutral2_800, android.R.color.system_neutral2_100)
+            control = tone(android.R.color.system_neutral2_700, android.R.color.system_neutral2_200)
+            outline = tone(android.R.color.system_neutral2_600, android.R.color.system_neutral2_300)
+            ink = tone(android.R.color.system_neutral1_50, android.R.color.system_neutral1_900)
+            muted = tone(android.R.color.system_neutral2_200, android.R.color.system_neutral2_700)
+            accent = tone(android.R.color.system_accent1_200, android.R.color.system_accent1_700)
+            onAccent = tone(android.R.color.system_accent1_900, android.R.color.system_accent1_0)
+            lilac = tone(android.R.color.system_accent3_200, android.R.color.system_accent3_700)
+        } else {
+            fun tone(dark: String, light: String) = Color.parseColor(if (night) dark else light)
+            canvas = tone("#101A1F", "#F5FAF7")
+            card = tone("#243337", "#E1EDE6")
+            control = tone("#34464B", "#D0E2D9")
+            outline = tone("#4D6264", "#AAC0B3")
+            ink = tone("#F3F8F9", "#14271F")
+            muted = tone("#C0CFD0", "#39574B")
+            accent = tone("#B4FBC5", "#146346")
+            onAccent = tone("#0D301B", "#FFFFFF")
+            lilac = tone("#D8CAEF", "#624B82")
+        }
+        @Suppress("DEPRECATION")
+        with(activity.window) {
+            statusBarColor = canvas
+            navigationBarColor = canvas
+            decorView.systemUiVisibility = if (night) 0 else View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or
+                View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        }
+    }
 }
 
 internal fun View.reveal(delay: Long = 0) {
@@ -60,6 +95,8 @@ private fun View.pressMotion() {
 internal fun Context.dp(value: Int): Int = (value * resources.displayMetrics.density + 0.5f).toInt()
 
 internal class AppUi(private val activity: Activity) {
+    init { Palette.follow(activity) }
+
     fun page(): LinearLayout {
         val content = column()
         val margin = activity.dp(20 + (activity.resources.configuration.screenWidthDp - 580).coerceAtLeast(0) / 2)
