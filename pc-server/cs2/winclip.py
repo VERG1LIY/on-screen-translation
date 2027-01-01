@@ -1,4 +1,4 @@
-"""Win32 events and clipboard ownership. Never reads or emits keyboard events."""
+"""Win32 clipboard ownership. Never reads or emits keyboard events."""
 import ctypes as c
 from ctypes import wintypes as w
 from contextlib import contextmanager
@@ -8,9 +8,6 @@ user = c.WinDLL("user32", use_last_error=True)
 kernel = c.WinDLL("kernel32", use_last_error=True)
 PTR = c.c_void_p
 UINT_PTR = c.c_size_t
-LONG_PTR = c.c_ssize_t
-PROC = c.WINFUNCTYPE(LONG_PTR, PTR, w.UINT, UINT_PTR, LONG_PTR)
-WM_CLIPBOARDUPDATE = 0x031D
 CF_UNICODETEXT = 13
 
 
@@ -40,10 +37,6 @@ window_pid = api(user, "GetWindowThreadProcessId", w.DWORD, PTR, w.LPDWORD)
 create = api(user, "CreateWindowExW", PTR, w.DWORD, w.LPCWSTR, w.LPCWSTR, w.DWORD,
              c.c_int, c.c_int, c.c_int, c.c_int, PTR, PTR, PTR, PTR)
 destroy = api(user, "DestroyWindow", w.BOOL, PTR)
-set_proc = api(user, "SetWindowLongPtrW", PTR, PTR, c.c_int, PTR)
-forward = api(user, "CallWindowProcW", LONG_PTR, PTR, PTR, w.UINT, UINT_PTR, LONG_PTR)
-listen = api(user, "AddClipboardFormatListener", w.BOOL, PTR)
-unlisten = api(user, "RemoveClipboardFormatListener", w.BOOL, PTR)
 open_clip = api(user, "OpenClipboard", w.BOOL, PTR)
 close_clip = api(user, "CloseClipboard", w.BOOL)
 empty = api(user, "EmptyClipboard", w.BOOL)
@@ -104,22 +97,10 @@ def block(text):
 
 
 class Clipboard:
-    def __init__(self, changed):
-        self.changed = changed
+    def __init__(self):
         self.window = create(0, "STATIC", "OST CS2", 0, 0, 0, 0, 0, None, None, None, None)
         if not self.window:
             raise c.WinError(c.get_last_error())
-        self.callback = PROC(self.dispatch)
-        self.old = set_proc(self.window, -4, c.cast(self.callback, PTR))
-        if not self.old or not listen(self.window):
-            self.close()
-            raise OSError("Clipboard listener unavailable")
-
-    def dispatch(self, hwnd, message, wp, lp):
-        if message == WM_CLIPBOARDUPDATE:
-            self.changed(sequence())
-            return 0
-        return forward(self.old, hwnd, message, wp, lp)
 
     @contextmanager
     def opened(self):
@@ -176,9 +157,6 @@ class Clipboard:
 
     def close(self):
         if self.window:
-            unlisten(self.window)
-            if self.old:
-                set_proc(self.window, -4, self.old)
             destroy(self.window)
             self.window = None
 

@@ -20,7 +20,7 @@ class App:
         self.closed = False
         self.work = None
         self.rev = win.sequence()
-        self.clip = win.Clipboard(self.changed)
+        self.clip = win.Clipboard()
         root.title("OST  •  Чат CS2")
         root.configure(bg=CANVAS, padx=22, pady=20)
         root.resizable(False, False)
@@ -68,6 +68,7 @@ class App:
         self.toggle.config(state="disabled")
         self.send.config(state="disabled")
         self.wait(self.pool.submit(self.engine.start), self.ready)
+        self.root.after(200, self.check_revision)
 
     def wait(self, future, handler):
         if self.closed or future.cancelled():
@@ -102,13 +103,20 @@ class App:
         if self.work:
             self.work.cancel()
 
+    def check_revision(self):
+        # Only read a DWORD when idle. Never re-enter Tk from a Win32 callback.
+        if not self.closed:
+            self.root.after(200, self.check_revision)
+            if self.gate.active:
+                self.changed(win.sequence())
+
     def changed(self, rev):
         if self.closed or not self.gate.active or rev == self.rev:
             return
         self.rev = rev
         had_job = self.gate.latest is not None
         self.cancel()
-        self.root.after_idle(self.capture, rev, had_job)
+        self.capture(rev, had_job)
 
     def capture(self, rev, had_job=False, retry=0):
         if self.closed or not self.gate.active or rev != self.rev or rev != win.sequence():
@@ -131,7 +139,9 @@ class App:
 
     def submit(self):
         self.cancel()
-        job = self.gate.manual(win.snapshot(), self.entry.get())
+        snap = win.snapshot()
+        self.rev = snap.revision
+        job = self.gate.manual(snap, self.entry.get())
         if job:
             self.start(job)
         else:

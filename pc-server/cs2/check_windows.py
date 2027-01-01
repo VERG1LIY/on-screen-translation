@@ -33,6 +33,7 @@ try:
     root.clipboard_clear()
     root.clipboard_append("посторонний текст")
     root.update()
+    until(lambda: app.rev == winclip.sequence(), 3)
     assert app.gate.latest is None
     assert root.clipboard_get() == "посторонний текст"
     app.entry.insert(0, "Какого хуя ты делаешь?!")
@@ -41,6 +42,15 @@ try:
     result = root.clipboard_get()
     assert app.preview.cget("text") == result and "посторонний" not in result, result
     print("HY-MT result:", result)
+    # Exercise actual read/write on a disposable desktop. Simulate only game identity.
+    from unittest.mock import patch
+    with patch.object(winclip, "image_name", return_value="cs2.exe"), \
+         patch.object(winclip, "foreground", return_value=root.winfo_id()):
+        root.clipboard_clear()
+        root.clipboard_append("двое на банане")
+        root.update()
+        until(lambda: app.rev == winclip.sequence() and app.gate.latest is None, 5)
+        assert root.clipboard_get() == "Two on banana", app.status.cget("text")
     app.pause()
     assert not app.gate.active
 finally:
