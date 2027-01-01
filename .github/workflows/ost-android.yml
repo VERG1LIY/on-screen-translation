@@ -37,24 +37,10 @@ jobs:
           profile: pixel_6
           disable-animations: false
           script: |
-            adb shell cmd uimode night yes
             adb install OST-Android-preview.apk
-            adb shell am start -W -n io.github.verg1liy.onscreentranslation.preview/io.github.verg1liy.onscreentranslation.MainActivity
-            sleep 3
-            adb shell dumpsys activity activities | grep -m1 'ResumedActivity.*onscreentranslation'
-            adb exec-out screencap -p > phone-dark.png
-            adb shell input tap 540 1050
-            sleep 2
-            adb exec-out screencap -p > phone-models.png
-            adb shell am force-stop io.github.verg1liy.onscreentranslation.preview
-            adb shell cmd uimode night no
-            adb shell am start -W -n io.github.verg1liy.onscreentranslation.preview/io.github.verg1liy.onscreentranslation.MainActivity
-            sleep 3
-            adb exec-out screencap -p > phone-light.png
-            adb shell input tap 540 860
-            sleep 2
-            adb exec-out screencap -p > phone-options.png
+            python3 scripts/screens_ost.py
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: Android-check
           path: phone-*.png
