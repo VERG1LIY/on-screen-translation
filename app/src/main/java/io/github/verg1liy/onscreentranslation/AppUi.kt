@@ -1,6 +1,14 @@
 package io.github.verg1liy.onscreentranslation
 
+import android.animation.ObjectAnimator
+import android.animation.PropertyValuesHolder
+import android.animation.StateListAnimator
+import android.animation.ValueAnimator
 import android.app.Activity
+import android.view.animation.PathInterpolator
+import android.view.animation.OvershootInterpolator
+import android.transition.AutoTransition
+import android.transition.TransitionManager
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Color
@@ -16,14 +24,37 @@ import android.widget.ScrollView
 import android.widget.TextView
 
 internal object Palette {
-    val canvas = Color.rgb(17, 22, 34)
-    val card = Color.rgb(26, 34, 50)
-    val control = Color.rgb(38, 49, 68)
-    val outline = Color.rgb(63, 76, 97)
-    val ink = Color.rgb(248, 250, 255)
-    val muted = Color.rgb(183, 197, 219)
-    val accent = Color.rgb(197, 247, 129)
-    val onAccent = Color.rgb(24, 42, 16)
+    val canvas = Color.parseColor("#101A1F")
+    val card = Color.parseColor("#243337")
+    val control = Color.parseColor("#34464B")
+    val outline = Color.parseColor("#4D6264")
+    val ink = Color.parseColor("#F3F8F9")
+    val muted = Color.parseColor("#C0CFD0")
+    val accent = Color.parseColor("#B4FBC5")
+    val onAccent = Color.parseColor("#0D301B")
+    val lilac = Color.parseColor("#D8CAEF")
+}
+
+internal fun View.reveal(delay: Long = 0) {
+    if (!ValueAnimator.areAnimatorsEnabled()) return
+    animate().cancel()
+    alpha = 0f
+    translationY = context.dp(18).toFloat()
+    animate().alpha(1f).translationY(0f).setStartDelay(delay).setDuration(380)
+        .setInterpolator(PathInterpolator(.18f, .85f, .22f, 1f)).start()
+}
+
+private fun View.pressMotion() {
+    fun scale(to: Float, time: Long) = ObjectAnimator.ofPropertyValuesHolder(
+        this, PropertyValuesHolder.ofFloat("scaleX", to), PropertyValuesHolder.ofFloat("scaleY", to)
+    ).apply {
+        duration = time
+        if (to == 1f) interpolator = OvershootInterpolator(1.35f)
+    }
+    stateListAnimator = StateListAnimator().apply {
+        addState(intArrayOf(android.R.attr.state_pressed), scale(.974f, 95))
+        addState(intArrayOf(), scale(1f, 320))
+    }
 }
 
 internal fun Context.dp(value: Int): Int = (value * resources.displayMetrics.density + 0.5f).toInt()
@@ -42,15 +73,18 @@ internal class AppUi(private val activity: Activity) {
         }
         activity.setContentView(scroll)
         scroll.requestFocus()
+        content.post {
+            for (i in 0 until content.childCount) content.getChildAt(i).reveal(i.coerceAtMost(5) * 32L)
+        }
         return content
     }
 
     fun column() = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
 
     fun card() = column().apply {
-        val padding = activity.dp(16)
+        val padding = activity.dp(20)
         setPadding(padding, padding, padding, padding)
-        background = rounded(Palette.card, 20, Palette.outline)
+        background = rounded(Palette.card, 30)
     }
 
     fun text(value: String, size: Float, color: Int = Palette.ink, bold: Boolean = false) =
@@ -66,19 +100,63 @@ internal class AppUi(private val activity: Activity) {
             text = value
             textSize = 15f
             isAllCaps = false
-            minHeight = activity.dp(48)
-            minimumHeight = activity.dp(48)
+            minHeight = activity.dp(if (primary) 58 else 50)
+            minimumHeight = activity.dp(if (primary) 58 else 50)
             gravity = Gravity.CENTER
             setPadding(activity.dp(12), activity.dp(8), activity.dp(12), activity.dp(8))
             setTextColor(if (primary) Palette.onAccent else Palette.ink)
             val fill = if (primary) Palette.accent else Palette.control
             background = RippleDrawable(
                 ColorStateList.valueOf(if (primary) 0x24000000 else 0x24FFFFFF),
-                rounded(fill, 14), rounded(Color.WHITE, 14)
+                rounded(fill, 32), rounded(Color.WHITE, 32)
             )
-            stateListAnimator = null
+            pressMotion()
             setOnClickListener { action() }
         }
+
+    fun row(title: String, icon: Int, tint: Int, first: Boolean = false, last: Boolean = false,
+            action: () -> Unit): LinearLayout {
+        val top = activity.dp(if (first) 28 else 6).toFloat()
+        val bottom = activity.dp(if (last) 28 else 6).toFloat()
+        fun shape(color: Int) = GradientDrawable().apply {
+            setColor(color)
+            cornerRadii = floatArrayOf(top,top,top,top,bottom,bottom,bottom,bottom)
+        }
+        return LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(activity.dp(16), activity.dp(13), activity.dp(18), activity.dp(13))
+            background = RippleDrawable(ColorStateList.valueOf(0x24FFFFFF), shape(Palette.card), shape(Color.WHITE))
+            isFocusable = true
+            contentDescription = title
+            setOnClickListener { action() }
+            pressMotion()
+            addView(android.widget.ImageView(activity).apply {
+                background = rounded(tint, 24)
+                setImageResource(icon)
+                setColorFilter(Palette.canvas)
+                val space = activity.dp(10)
+                setPadding(space, space, space, space)
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }, LinearLayout.LayoutParams(activity.dp(42),activity.dp(42)))
+            addView(text(title, 17f, bold=true), LinearLayout.LayoutParams(0, -2, 1f).apply {
+                marginStart = activity.dp(14)
+            })
+            addView(text("›", 26f, Palette.muted).apply {
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            })
+        }
+    }
+
+    fun expand(parent: LinearLayout, view: View) {
+        if (ValueAnimator.areAnimatorsEnabled()) {
+            TransitionManager.beginDelayedTransition(parent, AutoTransition().apply {
+                duration = 145L
+                interpolator = PathInterpolator(.2f, .8f, .25f, 1f)
+            })
+        }
+        view.visibility = if (view.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+    }
 
     fun rounded(fill: Int, radius: Int, stroke: Int? = null) = GradientDrawable().apply {
         setColor(fill)

@@ -9,9 +9,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
-import android.view.Gravity
 import android.widget.Button
-import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.TextView
@@ -38,32 +36,24 @@ class MainActivity : Activity() {
 
         val ui = AppUi(this)
         val content = ui.page()
-        val header = LinearLayout(this).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            addView(ImageView(this@MainActivity).apply {
-                setImageResource(R.drawable.brand_mark)
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            }, LinearLayout.LayoutParams(dp(54), dp(54)).apply { marginEnd = dp(12) })
-            addView(ui.column().apply {
-                ui.add(this, ui.text("Перевод поверх видео", 26f, bold = true))
-                ui.add(this, ui.text("Английская речь → русские субтитры", 15f, Palette.muted), 3)
-            }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        }
-        ui.add(content, header)
-
+        ui.add(content, ui.text("Субтитры", 36f, bold = true), 8)
         val session = ui.card()
-        sessionStatus = ui.text("Перевод выключен", 19f, bold = true)
-        ui.add(session, sessionStatus)
-        modelStatus = ui.text("", 14f, Palette.muted)
-        ui.add(session, modelStatus, 5)
-        start = ui.button("Переводить речь из видео", primary = true) { startCapture(translate = true) }
-        ui.add(session, start, 14)
-        stop = ui.button("Остановить сеанс", primary = true) {
+        val languages = ui.text("Английский  →  Русский", 16f, Palette.onAccent, true).apply {
+            background = ui.rounded(Palette.accent, 24)
+            setPadding(dp(16), dp(7), dp(16), dp(7))
+        }
+        session.addView(languages)
+        sessionStatus = ui.text("Перевод выключен", 17f, bold = true)
+        ui.add(session, sessionStatus, 12)
+        modelStatus = ui.text("", 15f, Palette.muted)
+        ui.add(session, modelStatus, 10)
+        start = ui.button("▶    Начать перевод", primary = true) { startCapture(translate = true) }
+        ui.add(session, start, 18)
+        stop = ui.button("■    Остановить", primary = true) {
             stopService(Intent(this, CaptureService::class.java))
         }
-        ui.add(session, stop, 14)
-        ui.add(session, ui.button("Настроить модели") { openModelSettings() }, 8)
-        ui.add(content, session, 20)
+        ui.add(session, stop, 18)
+        ui.add(content, session, 18)
 
         val appearance = ui.card()
         ui.add(appearance, ui.text("Плавающее окно", 19f, bold = true))
@@ -71,7 +61,12 @@ class MainActivity : Activity() {
         slider(ui, appearance, "Ширина", OverlayWindow.WIDTH, OverlayWindow.MIN_WIDTH, OverlayWindow.MAX_WIDTH, OverlayWindow.DEFAULT_WIDTH)
         slider(ui, appearance, "Высота", OverlayWindow.HEIGHT, OverlayWindow.MIN_HEIGHT, OverlayWindow.MAX_HEIGHT, OverlayWindow.DEFAULT_HEIGHT)
         slider(ui, appearance, "Непрозрачность фона", OverlayWindow.OPACITY, 20, 100, 86)
-        ui.add(content, appearance, 12)
+        appearance.visibility = View.GONE
+        ui.add(content, ui.row("Плавающее окно", R.drawable.ic_window, Palette.lilac, first = true) {
+            ui.expand(content, appearance)
+        }, 16)
+        ui.add(content, appearance, 3)
+        ui.add(content, ui.row("Модели", R.drawable.ic_layers, Palette.accent) { openModelSettings() }, 3)
 
         val checks = ui.card()
         ui.add(checks, ui.text("Проверка", 19f, bold = true))
@@ -86,10 +81,14 @@ class MainActivity : Activity() {
                 requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQUEST_NOTIFICATION)
             }, 8)
         }
-        ui.add(content, checks, 12)
-        ui.add(content, ui.button("Обновления из GitHub") {
+        checks.visibility = View.GONE
+        ui.add(content, ui.row("Проверка звука", R.drawable.ic_mic, Palette.lilac) {
+            ui.expand(content, checks)
+        }, 3)
+        ui.add(content, checks, 3)
+        ui.add(content, ui.row("Обновления", R.drawable.ic_sync, Palette.accent, last = true) {
             startActivity(Intent(this, UpdateActivity::class.java))
-        }, 12)
+        }, 3)
         showSession(CaptureService.isActive)
     }
 
@@ -113,10 +112,13 @@ class MainActivity : Activity() {
     }
 
     private fun showSession(active: Boolean) {
+        val changed = sessionStatus.visibility != (if (active) View.VISIBLE else View.GONE)
+        sessionStatus.visibility = if (active) View.VISIBLE else View.GONE
         sessionStatus.text = if (active) "Сеанс запущен" else "Перевод выключен"
         sessionStatus.setTextColor(if (active) Palette.accent else Palette.ink)
         start.visibility = if (active) View.GONE else View.VISIBLE
         stop.visibility = if (active) View.VISIBLE else View.GONE
+        if (changed && start.isLaidOut) (if (active) stop else start).reveal()
     }
 
     private fun slider(ui: AppUi, content: LinearLayout, title: String, key: String, min: Int, max: Int, initial: Int) {

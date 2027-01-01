@@ -12,8 +12,12 @@ android {
         applicationId = "io.github.verg1liy.onscreentranslation"
         minSdk = 29
         targetSdk = 34
-        versionCode = 9
-        versionName = "0.6.0"
+        versionCode = 10
+        versionName = "0.7.0"
+        if (providers.gradleProperty("ostPreview").isPresent) {
+            applicationId = "io.github.verg1liy.onscreentranslation.preview"
+            versionName = "0.7.0-preview"
+        }
     }
 
     compileOptions {

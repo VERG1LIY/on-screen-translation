@@ -114,6 +114,7 @@ class OverlayWindow(private val context: Context, title: String, private val scr
         clampPosition(bounds)
         windowManager.addView(panel, params)
         attached = true
+        panel.reveal()
         prefs.registerOnSharedPreferenceChangeListener(listener)
     }
 
@@ -230,8 +231,8 @@ class OverlayWindow(private val context: Context, title: String, private val scr
         params.width = widthOf(bounds.widthPixels * prefs.getInt(WIDTH, DEFAULT_WIDTH) / 100, bounds)
         params.height = heightOf(bounds.heightPixels * prefs.getInt(HEIGHT, DEFAULT_HEIGHT) / 100, bounds)
         val alpha = prefs.getInt(OPACITY, 86).coerceIn(20, 100) * 255 / 100
-        background.setColor(Color.argb(alpha, 19, 28, 44))
-        background.setStroke(context.dp(1), Color.argb(alpha / 2, 168, 193, 223))
+        background.setColor(Color.argb(alpha, 23, 33, 36))
+        background.setStroke(context.dp(1), Color.argb(alpha / 2, 161, 210, 183))
     }
 
     private fun widthOf(pixels: Int, bounds: DisplayMetrics): Int {

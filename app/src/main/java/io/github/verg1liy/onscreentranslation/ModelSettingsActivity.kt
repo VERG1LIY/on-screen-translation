@@ -197,9 +197,11 @@ class ModelSettingsActivity : Activity() {
     private var lanSelected = true
 
     private fun select(lan: View, api: View, tabs: LinearLayout, showLan: Boolean) {
+        val changed = lanSelected != showLan
         lanSelected = showLan
         lan.visibility = if (showLan) View.VISIBLE else View.GONE
         api.visibility = if (showLan) View.GONE else View.VISIBLE
+        if (changed && tabs.isLaidOut) (if (showLan) lan else api).reveal()
         for (index in 0 until tabs.childCount) {
             val button = tabs.getChildAt(index) as android.widget.Button
             val selected = (index == 0) == showLan
