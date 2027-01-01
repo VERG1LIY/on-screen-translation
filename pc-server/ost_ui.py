@@ -58,9 +58,9 @@ class Interface:
         self.cfg = store.load()
         self.root = root = ui.CTk(fg_color=BG)
         root.title("OST   ·   On-screen Translation")
-        small = root.winfo_screenheight() < 710 or root.winfo_screenwidth() < 940
+        small = check or root.winfo_screenheight() < 710 or root.winfo_screenwidth() < 940
         root.minsize(750, 488)
-        root.geometry("774x500+3+2" if small else "900x610")
+        root.geometry("762x490+3+2" if small else "900x610")
         if (store.bundle / "ost.ico").exists():
             root.after(300, lambda: root.iconbitmap(str(store.bundle / "ost.ico")))
         self.page = None
@@ -165,7 +165,7 @@ class Interface:
         walk(self.root)
         # CTkScrollableFrame owns a native canvas outside the themed hierarchy.
         # Rebuild its controls on a palette change, preserving bound variables.
-        self.form.destroy()
+        self.form_host.destroy()
         self.footer.destroy()
         self.make_settings(self.pages["settings"])
         if self.busy:
@@ -216,8 +216,10 @@ class Interface:
     def make_settings(self, page):
         self.footer = footer = panel(page)
         footer.pack(fill="x", side="bottom", padx=20, pady=12)
-        self.form = form = ui.CTkScrollableFrame(page, fg_color=PANEL, scrollbar_button_color=LINE)
-        form.pack(fill="both", expand=True, padx=12, pady=(10, 0))
+        self.form_host = panel(page, PANEL)
+        self.form_host.pack(fill="both", expand=True, padx=12, pady=(10, 0))
+        self.form = form = ui.CTkScrollableFrame(self.form_host, fg_color=PANEL, scrollbar_button_color=LINE)
+        form.pack(fill="both", expand=True)
         for title, var, voice in (("Модель перевода · GGUF", self.model, False),
                                    ("Распознавание · папка faster-whisper", self.speech, True)):
             label(form, title, size=15, bold=True).pack(fill="x", padx=9, pady=(6, 3))

@@ -25,6 +25,10 @@ def verify(app, folder):
             root.update()
             time.sleep(.04)
         x, y = root.winfo_rootx(), root.winfo_rooty()
+        note(f"{name} {x} {y} {root.winfo_width()}x{root.winfo_height()}")
+        if app.page == "settings":
+            assert app.form.winfo_ismapped() and app.form.winfo_width() > 350
+            assert len(app.pages["settings"].winfo_children()) == 2
         ImageGrab.grab((x, y, x + root.winfo_width(), y + root.winfo_height())).save(folder / ("preview-"+name+".png"))
 
     note("Main window ready")
