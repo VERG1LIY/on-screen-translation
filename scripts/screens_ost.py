@@ -38,6 +38,10 @@ def tap(node):
 def capture(name, match):
     time.sleep(2)
     nodes = screen()
+    if b"mInputShown=true" in adb("shell", "dumpsys", "input_method"):
+        adb("shell", "input", "keyevent", "BACK")
+        time.sleep(1)
+        nodes = screen()
     items = [n for n in nodes if match in (n.get("text"), n.get("content-desc"))]
     if not items:
         raise RuntimeError([n.get("text") for n in nodes])
@@ -47,7 +51,7 @@ def capture(name, match):
 
 for night, theme, title, second, check in (
         ("yes", "dark", "Модели", "models", "Настроить модели"),
-        ("no", "light", "Плавающее окно", "options", "Показать демо субтитров")):
+        ("no", "light", "Плавающее окно", "options", "Непрозрачность фона · 86%")):
     adb("shell", "am", "force-stop", package)
     adb("shell", "cmd", "uimode", "night", night)
     adb("shell", "am", "start", "-W", "-n", package + "/io.github.verg1liy.onscreentranslation.MainActivity")

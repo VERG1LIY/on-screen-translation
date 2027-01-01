@@ -2,7 +2,7 @@ name: Android preview
 on:
   push:
     branches: [feature/ost-windows]
-    paths: ['app/**', '.github/workflows/ost-android.yml']
+    paths: ['app/**', 'scripts/screens_ost.py', '.github/workflows/ost-android.yml']
 permissions:
   contents: read
 jobs:
