@@ -1,0 +1,47 @@
+name: Check CS2 text translator
+on:
+  push:
+    branches: [feature/cs2-text-only]
+    paths: ['pc-server/cs2/**', 'pc-server/Install-CS2.cmd', '.github/workflows/ost-cs2.yml']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 pc-server/cs2/build.py
+      - run: python3 pc-server/cs2/test_chat.py -v
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cs2-windows
+          path: pc-server/Start-CS2.exe
+          retention-days: 3
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    needs: build
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: cs2-windows
+          path: pc-server
+      - run: pc-server\Install-CS2.cmd --yes
+        shell: cmd
+      - run: .\.local\cs2\venv\Scripts\python.exe -I -S pc-server\cs2\check_windows.py
+      - name: Verify native launcher
+        run: |
+          $p = Start-Process .\pc-server\Start-CS2.exe -PassThru
+          if (!$p.WaitForExit(10000)) { throw 'Launcher timeout' }
+          Start-Sleep 8
+          $app = Get-Process pythonw -ErrorAction Stop | Where-Object { $_.MainWindowTitle -like 'OST*CS2*' }
+          if (!$app) { throw 'Window not found' }
+          $app.CloseMainWindow() | Out-Null
+          if ($p.ExitCode -ne 0) { throw 'Launcher failed' }
+
