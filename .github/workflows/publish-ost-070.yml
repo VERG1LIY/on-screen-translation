@@ -1,0 +1,70 @@
+name: Publish OST v0.7.0
+on:
+  push:
+    branches: [feature/ost-windows]
+    paths: ['.github/workflows/publish-ost-070.yml']
+permissions: {}
+jobs:
+  publish:
+    if: github.repository == 'VERG1LIY/on-screen-translation' && github.event.before == '58bb6e6ef282fa4497557bcc3398a4cd45f747ad' && github.event.head_commit.message == 'Publish the verified OST v0.7.0 builds'
+    permissions:
+      contents: write
+      actions: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      SOURCE_SHA: '58bb6e6ef282fa4497557bcc3398a4cd45f747ad'
+      TAG: v0.7.0
+    steps:
+      - name: Verify the tested artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          fetch_build() {
+            local run="$1" artifact="$2" digest="$3" file="$4"
+            gh api "repos/$GH_REPO/actions/runs/$run" | jq -e --arg sha "$SOURCE_SHA" '.head_sha == $sha and .conclusion == "success" and .head_branch == "feature/ost-windows"'
+            gh api "repos/$GH_REPO/actions/artifacts/$artifact/zip" > build.zip
+            echo "$digest  build.zip" | sha256sum --check
+            unzip -p build.zip "$file" > "$file"
+            test -s "$file"
+          }
+          fetch_build 53214811379 18431192414 d0ca7d77ce9b3ade09d29a85bd05a86eb9f798c6c051d06591f00d11ebf8e891 OST.exe
+          fetch_build 53214811351 18432185521 e05d4e1a25c664b0202f8c4f539f3982fc0fae35aaa1ab816c5990fce2226dd4 OST-Android-preview.apk
+          file OST.exe | grep 'PE32+'
+          unzip -tq OST-Android-preview.apk
+          sha256sum OST.exe OST-Android-preview.apk | tee SHA256SUMS.txt
+      - name: Create and verify release assets before publishing
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > notes.md <<'NOTES'
+          ## Windows x64
+
+          Скачайте **OST.exe**. Закройте старый сервер и отдельный переводчик CS2 через «Выход». Положите файл в папку `pc-server` прежней установки и запустите его. Python и запуск через CMD больше не нужны. Веса моделей в EXE не входят. При необходимости откройте «Настройки» и выберите файл GGUF и папку faster-whisper с `model.bin`.
+
+          - «Чат CS2» переводит с русского на английский. Выделите текст в игре, нажмите Ctrl+C, после сигнала вставьте через Ctrl+V и отправьте сами. Автоперевод реагирует на копирование и в других полях CS2. Игра и её файлы не меняются.
+          - В чате распознавание речи выгружено. В «Субтитрах» доступны перевод звука Windows, вывод поверх окна и подключение телефона.
+          - Новая палитра мягче тонирует фон, карточки и кнопки в цвет системного акцента. Светлая и тёмная темы следуют настройкам ОС.
+
+          [Подробная инструкция для Windows](https://github.com/VERG1LIY/on-screen-translation/blob/v0.7.0/WINDOWS.md)
+
+          ## Android 10 и новее
+
+          **OST-Android-preview.apk** устанавливается отдельно как **OST Preview**. Прежнее приложение и его настройки останутся на месте. Для перевода по Wi-Fi подключите телефон заново по коду ПК. Для Android 12 и новее используется системная палитра, для более ранних версий предусмотрены светлая и тёмная темы.
+
+          Сборка Preview имеет собственный идентификатор пакета и временную тестовую подпись. Она предназначена для ручной установки и не распространяется через автообновление основного приложения.
+
+          Контрольные суммы обоих файлов находятся в SHA256SUMS.txt.
+          NOTES
+          gh release create "$TAG" --target "$SOURCE_SHA" --draft --title "OST 0.7.0 · Чат CS2 и субтитры в одном EXE" --notes-file notes.md OST.exe OST-Android-preview.apk SHA256SUMS.txt
+          release_id=$(gh release view "$TAG" --json databaseId --jq .databaseId)
+          gh api "repos/$GH_REPO/releases/$release_id" > draft.json
+          jq -e --arg sha "$SOURCE_SHA" '.draft and .target_commitish == $sha and (.assets | length) == 3' draft.json
+          for file in OST.exe OST-Android-preview.apk SHA256SUMS.txt; do
+            expected="sha256:$(sha256sum "$file" | cut -d' ' -f1)"
+            jq -e --arg name "$file" --arg digest "$expected" 'any(.assets[]; .name == $name and .digest == $digest and .state == "uploaded")' draft.json
+          done
+          gh release edit "$TAG" --draft=false --latest
+          gh release view "$TAG" --json url,assets,isDraft
