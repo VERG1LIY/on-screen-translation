@@ -12,11 +12,20 @@ android {
         applicationId = "io.github.verg1liy.onscreentranslation"
         minSdk = 29
         targetSdk = 34
+        manifestPlaceholders["ostAppName"] = "Перевод поверх видео"
         versionCode = 10
         versionName = "0.7.0"
         if (providers.gradleProperty("ostPreview").isPresent) {
             applicationId = "io.github.verg1liy.onscreentranslation.preview"
             versionName = "0.7.0-preview"
+            manifestPlaceholders["ostAppName"] = "OST Preview"
+        }
+    }
+
+    if (providers.gradleProperty("ostPreview").isPresent) {
+        buildTypes.getByName("release") {
+            // Standalone test package. Never sign the installed production ID with this key.
+            signingConfig = signingConfigs.getByName("debug")
         }
     }
 

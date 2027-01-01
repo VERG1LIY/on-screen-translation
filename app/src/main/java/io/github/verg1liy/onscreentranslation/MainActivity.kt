@@ -39,7 +39,7 @@ class MainActivity : Activity() {
         ui.add(content, ui.text("Субтитры", 36f, bold = true), 8)
         val session = ui.card()
         val languages = ui.text("Английский  →  Русский", 16f, Palette.onAccent, true).apply {
-            background = ui.rounded(Palette.accent, 24)
+            background = ui.rounded(Palette.language, 24)
             setPadding(dp(16), dp(7), dp(16), dp(7))
         }
         session.addView(languages)
@@ -115,7 +115,7 @@ class MainActivity : Activity() {
         val changed = sessionStatus.visibility != (if (active) View.VISIBLE else View.GONE)
         sessionStatus.visibility = if (active) View.VISIBLE else View.GONE
         sessionStatus.text = if (active) "Сеанс запущен" else "Перевод выключен"
-        sessionStatus.setTextColor(if (active) Palette.accent else Palette.ink)
+        sessionStatus.setTextColor(if (active) Palette.highlight else Palette.ink)
         start.visibility = if (active) View.GONE else View.VISIBLE
         stop.visibility = if (active) View.VISIBLE else View.GONE
         if (changed && start.isLaidOut) (if (active) stop else start).reveal()
@@ -127,7 +127,7 @@ class MainActivity : Activity() {
         label.text = "$title · $current%"
         ui.add(content, label, 11)
         val slider = SeekBar(this).apply {
-            progressTintList = android.content.res.ColorStateList.valueOf(Palette.accent)
+            progressTintList = android.content.res.ColorStateList.valueOf(Palette.highlight)
             thumbTintList = progressTintList
             contentDescription = title
             this.min = min

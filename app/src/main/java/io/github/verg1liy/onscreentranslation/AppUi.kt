@@ -33,6 +33,15 @@ internal object Palette {
     var accent = 0
     var onAccent = 0
     var lilac = 0
+    var highlight = 0
+    var language = 0
+
+    private fun mix(base: Int, tint: Int, amount: Float): Int {
+        fun channel(a: Int, b: Int) = (a + (b - a) * amount + .5f).toInt()
+        return Color.rgb(channel(Color.red(base), Color.red(tint)),
+            channel(Color.green(base), Color.green(tint)),
+            channel(Color.blue(base), Color.blue(tint)))
+    }
 
     fun follow(activity: Activity) {
         val night = activity.resources.configuration.uiMode and
@@ -46,7 +55,6 @@ internal object Palette {
             ink = tone(android.R.color.system_neutral1_50, android.R.color.system_neutral1_900)
             muted = tone(android.R.color.system_neutral2_200, android.R.color.system_neutral2_700)
             accent = tone(android.R.color.system_accent1_200, android.R.color.system_accent1_700)
-            onAccent = tone(android.R.color.system_accent1_900, android.R.color.system_accent1_0)
             lilac = tone(android.R.color.system_accent3_200, android.R.color.system_accent3_700)
         } else {
             fun tone(dark: String, light: String) = Color.parseColor(if (night) dark else light)
@@ -57,9 +65,22 @@ internal object Palette {
             ink = tone("#F3F8F9", "#14271F")
             muted = tone("#C0CFD0", "#39574B")
             accent = tone("#B4FBC5", "#146346")
-            onAccent = tone("#0D301B", "#FFFFFF")
             lilac = tone("#D8CAEF", "#624B82")
         }
+        // Use the system accent as a tint on the card, keeping the foreground legible.
+        val seed = accent
+        val secondary = mix(seed, lilac, .35f)
+        val neutral = card
+        canvas = mix(canvas, neutral, if (night) .38f else .18f)
+        card = mix(neutral, seed, if (night) .035f else .012f)
+        control = mix(card, control, .72f)
+        ink = mix(ink, canvas, .09f)
+        muted = mix(muted, ink, .15f)
+        highlight = mix(seed, ink, .25f)
+        onAccent = mix(ink, if (night) Color.WHITE else Color.BLACK, .55f)
+        accent = mix(card, seed, if (night) .33f else .25f)
+        language = mix(card, seed, .15f)
+        lilac = mix(card, secondary, if (night) .25f else .19f)
         @Suppress("DEPRECATION")
         with(activity.window) {
             statusBarColor = canvas
@@ -171,7 +192,7 @@ internal class AppUi(private val activity: Activity) {
             addView(android.widget.ImageView(activity).apply {
                 background = rounded(tint, 24)
                 setImageResource(icon)
-                setColorFilter(Palette.canvas)
+                setColorFilter(Palette.onAccent)
                 val space = activity.dp(10)
                 setPadding(space, space, space, space)
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO

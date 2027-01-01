@@ -9,6 +9,29 @@ sys.path.insert(0, str(Path(__file__).parent / "cs2"))
 from ost_config import Store, WHISPER, MODEL, DIGEST
 
 
+class PaletteTests(unittest.TestCase):
+    def test_tonal_surfaces_and_text(self):
+        from ost_palette import rgb, tones
+        def luminance(code):
+            def linear(c):
+                return c/12.92 if c <= .04045 else ((c+.055)/1.055)**2.4
+            return sum(k*linear(c) for k,c in zip((.2126,.7152,.0722), rgb(code)))
+        for light in (False, True):
+            for seed in ("#586bdb", "#e45126", "#34a879", "#ffffff", "#000000",
+                         "#ffff00", "#00ffff", "#0000ff", "#ff00ff", "#ff0000", "#00ff00"):
+                palette = tones(seed, light)
+                def ratio(a, b):
+                    a, b = luminance(palette[a]), luminance(palette[b])
+                    return (max(a,b)+.05)/(min(a,b)+.05)
+                for fg, surfaces in (("TEXT", "BG PANEL FIELD SIDE LINE"),
+                                     ("DIM", "PANEL BG SIDE"), ("LIME", "PANEL BG"),
+                                     ("ON_PRIMARY", "SOURCE TARGET PRIMARY HOVER")):
+                    for bg in surfaces.split():
+                        self.assertGreaterEqual(ratio(fg, bg), 4.5, (seed,light,fg,bg))
+                self.assertLess(ratio("PRIMARY","PANEL"), 2.4)
+                self.assertLess(ratio("SOURCE","TARGET"), 1.3)
+
+
 class SettingsTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

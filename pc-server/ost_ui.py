@@ -39,9 +39,9 @@ def label(parent, text="", color=None, size=14, bold=False, **kw):
 
 def button(parent, text, cmd, primary=False, **kw):
     return ui.CTkButton(parent, text=text, command=cmd, height=42, corner_radius=23,
-                        fg_color=LIME if primary else FIELD,
+                        fg_color=PRIMARY if primary else FIELD,
                         hover_color=HOVER if primary else LINE,
-                        text_color=BG if primary else TEXT, font=font(14, True), **kw)
+                        text_color=ON_PRIMARY if primary else TEXT, font=font(14, True), **kw)
 
 
 def entry(parent, variable=None, hint="", size=14):
@@ -173,7 +173,7 @@ class Interface:
 
     def make_chat(self, page):
         def chip(parent, name, color):
-            ui.CTkLabel(parent, text=name, font=font(14, True), text_color=BG,
+            ui.CTkLabel(parent, text=name, font=font(14, True), text_color=ON_PRIMARY,
                         fg_color=color, corner_radius=16, height=31, padx=16).pack(anchor="w", padx=23, pady=(18, 5))
         row = panel(page)
         row.pack(side="bottom", fill="x", pady=(15, 5))
@@ -317,8 +317,8 @@ class Interface:
             self.enter_page(self.pages[name])
         for key, (item, icon) in self.tabs.items():
             active = key == name
-            item.configure(fg_color=LIME if active else SIDE, hover_color=HOVER if active else FIELD, text_color=BG if active else TEXT)
-            icon.configure(text_color=BG if active else TEXT, fg_color=LIME if active else SIDE, bg_color=LIME if active else SIDE)
+            item.configure(fg_color=PRIMARY if active else SIDE, hover_color=HOVER if active else FIELD, text_color=ON_PRIMARY if active else TEXT)
+            icon.configure(text_color=ON_PRIMARY if active else TEXT, fg_color=PRIMARY if active else SIDE, bg_color=PRIMARY if active else SIDE)
         if name == "settings":
             return
         if restart or self.cfg.mode != name or (self.session.cfg is None and not self.session.stopping):
