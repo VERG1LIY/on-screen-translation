@@ -174,15 +174,16 @@ def discover(sock, address, token, stop):
 
 class Models:
     def __init__(self, models, runtime, llama, stop, status, *, backend='cpu',
-                 gpu_llama=None, force_verify=False, profile='quality'):
+                 gpu_llama=None, force_verify=False, profile='quality',
+                 translation_path=None, whisper_path=None, digest=TRANSLATION_MODEL_SHA256):
         self.recognition_lock = threading.Lock()
         self.translation_lock = threading.Lock()
-        whisper = models / "hf-cache" / "models--Systran--faster-distil-whisper-small.en" / "snapshots" / WHISPER_REVISION
-        gguf = models / TRANSLATION_MODEL
+        whisper = whisper_path or models / "hf-cache" / "models--Systran--faster-distil-whisper-small.en" / "snapshots" / WHISPER_REVISION
+        gguf = translation_path or models / TRANSLATION_MODEL
         if not (whisper / "model.bin").is_file() or not gguf.is_file():
             raise FileNotFoundError(f"Модели не найдены в {models}")
         status("Checking translation model SHA-256...")
-        cached = verify_model(gguf, TRANSLATION_MODEL_SHA256,
+        cached = verify_model(gguf, digest,
                               runtime / "translation-model.sha256.json", force_verify)
         LOGGER.info("Translation model SHA-256: %s", "cached" if cached else "verified")
         if stop.is_set():
@@ -500,7 +501,10 @@ def serve(args, ip, stop, status, publish, ready=lambda _model: None):
         server.status = status
         server.models = Models(args.models, args.runtime, args.llama, stop, status,
                                backend=args.backend, gpu_llama=args.gpu_llama,
-                               force_verify=args.force_verify, profile=args.profile)
+                               force_verify=args.force_verify, profile=args.profile,
+                               translation_path=getattr(args, "translation_path", None),
+                               whisper_path=getattr(args, "whisper_path", None),
+                               digest=getattr(args, "digest", TRANSLATION_MODEL_SHA256))
         try:
             server.timeout = 0.3
             if not stop.is_set():

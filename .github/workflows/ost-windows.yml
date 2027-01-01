@@ -1,0 +1,44 @@
+name: Unified OST Windows
+on:
+  push:
+    branches: [feature/ost-windows]
+    paths: ['pc-server/**', '.github/workflows/ost-windows.yml']
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -q -r pc-server/requirements.txt customtkinter==5.2.2 "pyinstaller>=6.15,<7" "setuptools<81"
+      - name: Regression tests
+        working-directory: pc-server
+        run: |
+          python -m unittest -v test_ost test_performance
+          if ($LASTEXITCODE) { throw "Unit tests failed" }
+          python cs2/test_chat.py -v
+      - name: Build Windows x64
+        run: ./pc-server/build_ost.ps1
+      - name: Test packaged EXE and local models
+        run: ./pc-server/verify_ost.ps1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: OST-check
+          path: |
+            pc-server/dist/check.log
+            pc-server/dist/preview*.png
+          retention-days: 7
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OST-Windows-x64
+          path: pc-server/dist/OST.exe
+          compression-level: 0
+          retention-days: 14

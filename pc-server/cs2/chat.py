@@ -135,7 +135,9 @@ def arguments(engine, model, port, key):
 
 
 class Engine:
-    def __init__(self, root):
+    def __init__(self, root, *, files=None, digest=DIGEST):
+        self.files = files
+        self.digest = digest
         self.root = root
         self.key = secrets.token_urlsafe(24)
         self.process = None
@@ -156,10 +158,10 @@ class Engine:
             conn.close()
 
     def start(self):
-        engine, model, cache = locations(self.root)
+        engine, model, cache = self.files or locations(self.root)
         if not engine.is_file() or not model.is_file():
             raise RuntimeError("Нет HY-MT или llama.cpp. Запустите Install-CS2.cmd.")
-        verify_model(model, DIGEST, cache)
+        verify_model(model, self.digest, cache)
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             self.port = sock.getsockname()[1]
