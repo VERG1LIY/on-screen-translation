@@ -4,6 +4,7 @@ from dataclasses import replace
 import multiprocessing as mp
 from pathlib import Path
 import winsound
+import time
 
 from chat import Engine, Gate
 from ost_voice import worker
@@ -38,6 +39,8 @@ class Session:
         if self.work:
             self.work.cancel()
         if self.child:
+            self.deadline = time.monotonic() + 15
+            self.signal.set()
             self.command("stop")
         elif self.engine:
             # Close immediately to unblock any pending HTTP read.
@@ -74,7 +77,8 @@ class Session:
         if cfg.mode == "voice":
             context = mp.get_context("spawn")
             parent, child = context.Pipe()
-            process = context.Process(target=worker, args=(child, self.store, cfg, verify))
+            self.signal = context.Event()
+            process = context.Process(target=worker, args=(child, self.store, cfg, verify, self.signal))
             try:
                 process.start()
             except Exception:
@@ -117,8 +121,10 @@ class Session:
             pass
 
     def voice_events(self):
-        while self.pipe and self.pipe.poll():
+        while self.pipe:
             try:
+                if not self.pipe.poll():
+                    break
                 kind, data = self.pipe.recv()
             except (EOFError, OSError):
                 break
@@ -131,6 +137,8 @@ class Session:
     def tick(self):
         if self.child:
             self.voice_events()
+            if self.stopping and self.child.is_alive() and time.monotonic() > self.deadline:
+                self.child.terminate()
             if not self.child.is_alive():
                 self.voice_events()
                 self.pipe.close()

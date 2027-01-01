@@ -38,11 +38,18 @@ if __name__ == "__main__":
     bundle = Path(__file__).resolve().parent
     folder = Path(sys.executable).parent if getattr(sys, "frozen", False) else bundle
     check = "--check-ost" in sys.argv and os.environ.get("GITHUB_ACTIONS") == "true"
+    if check:
+        import faulthandler
+        stream = (folder / "check.log").open("a", encoding="utf-8", buffering=1)
+        sys.stderr = sys.stdout = stream
+        faulthandler.enable(stream)
+        faulthandler.dump_traceback_later(115, file=stream)
+        print("Starting integration check")
     try:
         run(folder, bundle, check)
     except Exception:
         if check:
-            (folder / "check.log").write_text(traceback.format_exc(), encoding="utf-8")
+            traceback.print_exc()
             sys.exit(1)
         import ctypes
         ctypes.windll.user32.MessageBoxW(None, traceback.format_exc()[-1200:], "Ошибка OST", 16)

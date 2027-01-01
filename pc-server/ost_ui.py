@@ -1,17 +1,25 @@
 from dataclasses import replace
 from pathlib import Path
 import os
+import time
+import math
+import ctypes
 import queue
 import threading
 import tkinter as tk
-from tkinter import filedialog, messagebox
+from tkinter import filedialog
 
 import customtkinter as ui
 from logo import brand_image
 from ost_session import Session
+import ost_palette
 
-BG, PANEL, FIELD, LINE = "#10151e", "#19212e", "#242f40", "#344155"
-TEXT, DIM, LIME, SOFT = "#f3f6fb", "#a9b8cb", "#b4f953", "#354728"
+def set_palette(accent, light):
+    ui.set_appearance_mode("light" if light else "dark")
+    globals().update(ost_palette.tones(accent, light))
+
+
+set_palette(*ost_palette.system())
 MODE = {"chat": "Чат CS2", "voice": "Субтитры", "settings": "Настройки"}
 PROFILE = {"quality": "Качество · 2,6 с", "fast": "Быстро · 2,0 с", "ultra": "Ультра · 1,5 с"}
 
@@ -24,36 +32,41 @@ def panel(parent, color="transparent", radius=0):
     return ui.CTkFrame(parent, fg_color=color, corner_radius=radius)
 
 
-def label(parent, text="", color=TEXT, size=14, bold=False, **kw):
-    return ui.CTkLabel(parent, text=text, text_color=color, font=font(size, bold),
+def label(parent, text="", color=None, size=14, bold=False, **kw):
+    return ui.CTkLabel(parent, text=text, text_color=color or TEXT, font=font(size, bold),
                        anchor="w", justify="left", **kw)
 
 
 def button(parent, text, cmd, primary=False, **kw):
-    return ui.CTkButton(parent, text=text, command=cmd, height=39, corner_radius=10,
+    return ui.CTkButton(parent, text=text, command=cmd, height=42, corner_radius=23,
                         fg_color=LIME if primary else FIELD,
-                        hover_color="#ccff82" if primary else LINE,
+                        hover_color=HOVER if primary else LINE,
                         text_color=BG if primary else TEXT, font=font(14, True), **kw)
 
 
 def entry(parent, variable=None, hint="", size=14):
     return ui.CTkEntry(parent, textvariable=variable, placeholder_text=hint, height=41,
-                        border_width=1, corner_radius=9, fg_color=FIELD, border_color=LINE,
+                        border_width=1, corner_radius=17, fg_color=FIELD, border_color=LINE,
                         text_color=TEXT, font=font(size))
 
 
 class Interface:
     def __init__(self, store, check=False):
-        ui.set_appearance_mode("dark")
+        self.palette = ost_palette.system()
+        set_palette(*self.palette)
         self.store = store
         self.cfg = store.load()
         self.root = root = ui.CTk(fg_color=BG)
         root.title("OST   ·   On-screen Translation")
-        root.geometry("900x550")
-        root.minsize(810, 510)
+        root.geometry("900x610")
+        root.minsize(810, 565)
         if (store.bundle / "ost.ico").exists():
             root.after(300, lambda: root.iconbitmap(str(store.bundle / "ost.ico")))
         self.page = None
+        self.motion = None
+        enabled = ctypes.c_int(1)
+        ctypes.windll.user32.SystemParametersInfoW(0x1042, 0, ctypes.byref(enabled), 0)
+        self.animate = bool(enabled.value)
         self.error = ""
         self.tray = None
         self.tray_ok = self.busy = self.closing = False
@@ -68,7 +81,7 @@ class Interface:
         self.backend = tk.StringVar(value=self.cfg.backend.upper())
         self.profile = tk.StringVar(value=PROFILE[self.cfg.profile])
         self.full = tk.BooleanVar()
-        side = panel(root, "#141b26")
+        side = panel(root, SIDE)
         side.pack(side="left", fill="y")
         title = panel(side)
         title.pack(fill="x", padx=19, pady=(22, 32))
@@ -77,10 +90,10 @@ class Interface:
         self.tabs = {}
         for name, icon in zip(MODE, ("\ue8bd", "\ue8b2", "\ue713")):
             item = ui.CTkButton(side, text="   "+MODE[name], anchor="w", width=166, height=48,
-                                font=font(16, True), corner_radius=10, hover_color=FIELD,
+                                font=font(16, True), corner_radius=25, hover_color=SOFT,
                                 command=lambda key=name: self.select(key))
             item.pack(padx=13, pady=3)
-            glyph = ui.CTkLabel(item, text=icon, font=("Segoe MDL2 Assets", 17), width=23)
+            glyph = ui.CTkLabel(item, text=icon, font=("Segoe MDL2 Assets", 17), width=26, bg_color=SIDE)
             # Use a reserved left gutter and forward icon clicks to the same action.
             item.configure(text="         "+MODE[name])
             glyph.place(x=11, rely=.5, anchor="w")
@@ -92,15 +105,19 @@ class Interface:
         label(side, "Windows   /   0.7.0", DIM, 12).pack(side="bottom", pady=8)
         main = panel(root)
         main.pack(fill="both", expand=True, padx=25, pady=(20, 21))
+        self.heading = label(main, "", size=33, bold=True)
+        self.heading.pack(fill="x", pady=(1, 3))
         header = panel(main)
         header.pack(fill="x", pady=(0, 15))
         self.dot = label(header, "●", LIME, 17)
         self.dot.pack(side="left", padx=(0, 9))
-        self.status = label(header, textvariable=self.state, size=15, bold=True, wraplength=460)
+        self.status = label(header, textvariable=self.state, size=15, bold=True, wraplength=400)
         self.status.pack(side="left", fill="x", expand=True)
         self.power = button(header, "Остановить", self.power_click, width=116)
         self.power.pack(side="right")
-        self.pages = {k: panel(main, PANEL, 16) for k in MODE}
+        self.stage = panel(main)
+        self.stage.pack(fill="both", expand=True)
+        self.pages = {k: panel(self.stage, PANEL if k != "chat" else BG, 28) for k in MODE}
         self.make_chat(self.pages["chat"])
         self.make_voice(self.pages["voice"])
         self.make_settings(self.pages["settings"])
@@ -109,30 +126,64 @@ class Interface:
         if not check:
             self.start_tray()
         self.poll()
+        self.root.after(3000, self.watch_theme)
         self.select(self.cfg.mode if self.cfg.translation else "settings")
         if not self.cfg.translation:
             self.state.set("Выберите модель перевода")
             self.power.configure(text="Запустить")
 
+    def watch_theme(self):
+        if self.closing:
+            return
+        self.root.after(3000, self.watch_theme)
+        if self.root.state() == "normal":
+            self.recolor(ost_palette.system())
+
+    def recolor(self, scheme):
+        if scheme == self.palette:
+            return
+        old = ost_palette.tones(*self.palette)
+        new = ost_palette.tones(*scheme)
+        swap = {v: new[k] for k, v in old.items()}
+        self.palette = scheme
+        set_palette(*scheme)
+        def walk(widget):
+            if isinstance(widget, (ui.CTk, ui.CTkFrame, ui.CTkLabel, ui.CTkButton,
+                                   ui.CTkEntry, ui.CTkCheckBox, ui.CTkOptionMenu, ui.CTkScrollableFrame)):
+                for key in ("fg_color", "bg_color", "text_color", "hover_color", "border_color",
+                            "checkmark_color", "button_color", "button_hover_color", "placeholder_text_color"):
+                    try:
+                        value = widget.cget(key)
+                        if isinstance(value, str) and value in swap:
+                            widget.configure(**{key: swap[value]})
+                    except (ValueError, KeyError, TypeError, AttributeError, tk.TclError):
+                        pass
+            for child in widget.winfo_children():
+                walk(child)
+        walk(self.root)
+
     def make_chat(self, page):
-        top = panel(page)
-        top.pack(fill="x", padx=24, pady=(21, 12))
-        label(top, "Русский    →    Английский", TEXT, 17, True).pack(side="left")
-        label(top, "CPU  ·  1 поток", DIM, 13).pack(side="right")
-        self.source = entry(page, hint="Введите ответ или скопируйте фразу в CS2", size=19)
-        self.source.configure(height=64)
-        self.source.pack(fill="x", padx=23, pady=(6, 14))
-        line = panel(page, LINE)
-        line.configure(height=1)
-        line.pack(fill="x", padx=25, pady=(6, 12))
-        label(page, "Перевод", DIM, 13).pack(fill="x", padx=26)
-        label(page, textvariable=self.result, size=21, bold=True, wraplength=514).pack(
-            fill="both", expand=True, padx=26, pady=(0, 10))
+        def chip(parent, name, color):
+            ui.CTkLabel(parent, text=name, font=font(14, True), text_color=BG,
+                        fg_color=color, corner_radius=16, height=31, padx=16).pack(anchor="w", padx=23, pady=(18, 5))
         row = panel(page)
-        row.pack(side="bottom", fill="x", padx=23, pady=(12, 21))
-        label(row, "Ctrl+C   →   сигнал   →   Ctrl+V", DIM, 14).pack(side="left")
-        self.send = button(row, "В буфер", self.submit, True, width=143, state="disabled")
+        row.pack(side="bottom", fill="x", pady=(15, 5))
+        label(row, "Ctrl+C   →   сигнал   →   Ctrl+V", DIM, 15).pack(side="left", padx=12)
+        self.send = button(row, "В буфер", self.submit, True, width=164, state="disabled")
+        self.send.configure(height=53, corner_radius=28, font=font(17, True))
         self.send.pack(side="right")
+        source = panel(page, PANEL, 30)
+        source.pack(fill="both", expand=True, pady=(0, 4))
+        chip(source, "Русский", SOURCE)
+        self.source = entry(source, hint="Введите ответ или скопируйте фразу в CS2", size=22)
+        self.source.configure(height=50, border_width=0, fg_color=PANEL, corner_radius=0,
+                              font=font(22, True), placeholder_text_color=DIM)
+        self.source.pack(fill="both", expand=True, padx=23, pady=(2, 15))
+        result = panel(page, PANEL, 30)
+        result.pack(fill="both", expand=True, pady=(4, 0))
+        chip(result, "Английский", TARGET)
+        label(result, textvariable=self.result, size=23, bold=True, wraplength=505).pack(
+            fill="both", expand=True, padx=26, pady=(3, 17))
 
     def make_voice(self, page):
         label(page, "Субтитры на ПК", size=23, bold=True).pack(fill="x", padx=25, pady=(22, 3))
@@ -231,17 +282,32 @@ class Interface:
             return
         self.select(self.cfg.mode, True)
 
+    def enter_page(self, page):
+        # A short damped spring, scheduled only while the page is in motion.
+        started = time.monotonic()
+        def step():
+            t = (time.monotonic() - started) / .34 if self.animate else 1
+            offset = 0 if t >= 1 else round(28 * math.exp(-5.6*t) * math.cos(5.3*t))
+            page.place(x=0, y=offset, relwidth=1, relheight=1)
+            self.motion = self.root.after(16, step) if t < 1 else None
+        step()
+
     def select(self, name, restart=False):
         if self.busy or self.closing:
             return
-        if self.page:
-            self.pages[self.page].pack_forget()
-        self.page = name
-        self.pages[name].pack(fill="both", expand=True)
+        if self.page != name:
+            if self.motion is not None:
+                self.root.after_cancel(self.motion)
+                self.motion = None
+            if self.page:
+                self.pages[self.page].place_forget()
+            self.page = name
+            self.heading.configure(text=MODE[name])
+            self.enter_page(self.pages[name])
         for key, (item, icon) in self.tabs.items():
             active = key == name
-            item.configure(fg_color=SOFT if active else "transparent", text_color=LIME if active else TEXT)
-            icon.configure(text_color=LIME if active else TEXT, fg_color=SOFT if active else "#141b26")
+            item.configure(fg_color=LIME if active else SIDE, hover_color=HOVER if active else FIELD, text_color=BG if active else TEXT)
+            icon.configure(text_color=BG if active else TEXT, fg_color=LIME if active else SIDE, bg_color=LIME if active else SIDE)
         if name == "settings":
             return
         if restart or self.cfg.mode != name or (self.session.cfg is None and not self.session.stopping):
@@ -280,7 +346,7 @@ class Interface:
             self.dot.configure(text_color=DIM)
             if kind == "error":
                 self.error = value
-                self.dot.configure(text_color="#ffa081")
+                self.dot.configure(text_color=ERROR)
             self.state.set(self.error or ("Остановка…" if kind == "stopping" else "Остановлено"))
         elif kind == "loading":
             self.power.configure(state="normal", text="Остановить")

@@ -27,6 +27,7 @@ def verify(app, folder):
         x, y = root.winfo_rootx(), root.winfo_rooty()
         ImageGrab.grab((x, y, x + root.winfo_width(), y + root.winfo_height())).save(folder / ("preview-"+name+".png"))
 
+    note("Main window ready")
     session = app.session
     try:
         until(lambda: session.ready)
@@ -36,7 +37,10 @@ def verify(app, folder):
         app.submit()
         until(lambda: app.result.get() == "Two on banana")
         assert app.root.clipboard_get() == "Two on banana"
+        app.recolor(("#586bdb", False))
         screen("chat")
+        app.recolor(("#e45126", True))
+        screen("light")
         app.source.delete(0, "end")
         app.source.insert(0, "Какого хуя ты делаешь?!")
         app.submit()
@@ -45,6 +49,7 @@ def verify(app, folder):
         note("HY-MT: " + app.result.get())
         app.select("settings")
         screen("settings")
+        note("Starting speech worker")
         app.select("voice")
         until(lambda: session.ready and session.child and session.child.is_alive())
         assert not session.gate.active and session.engine is None

@@ -5,9 +5,18 @@ import threading
 from types import SimpleNamespace
 
 
-def worker(conn, store, cfg, verify):
+def worker(conn, store, cfg, verify, stop):
     try:
         import tkinter as tk
+        import ctypes
+        # A private, non-inheritable Job keeps the translator tied to this speech worker.
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        k.CreateJobObjectW.restype = ctypes.c_void_p
+        job = ctypes.c_void_p(k.CreateJobObjectW(None, None))
+        info = ctypes.create_string_buffer(144)  # JOBOBJECT_EXTENDED_LIMIT_INFORMATION, Win64
+        ctypes.c_uint32.from_buffer(info, 16).value = 0x2000
+        if job and k.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info)):
+            k.AssignProcessToJobObject(job, ctypes.c_void_p(-1))
         from desktop import DesktopOverlay
         from server import serve, translation_pieces
         args = SimpleNamespace(models=Path(cfg.translation).parent, runtime=store.runtime,
@@ -18,7 +27,7 @@ def worker(conn, store, cfg, verify):
         root = tk.Tk()
         root.withdraw()
         events = queue.SimpleQueue()
-        stop = threading.Event()
+
         overlay = None
         models = None
 
@@ -43,6 +52,9 @@ def worker(conn, store, cfg, verify):
         def poll():
             nonlocal models, overlay
             try:
+                if stop.is_set():
+                    root.quit()
+                    return
                 while conn.poll():
                     command = conn.recv()
                     if command == "stop":

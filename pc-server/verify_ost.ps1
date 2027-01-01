@@ -12,6 +12,9 @@ foreach ($name in 'config.json','model.bin','tokenizer.json','vocabulary.json') 
     if ($LASTEXITCODE -and $name -ne 'vocabulary.json') { throw "Whisper download failed: $name" }
 }
 $proc = Start-Process .\dist\OST.exe -ArgumentList '--check-ost' -PassThru
-if (!$proc.WaitForExit(220000)) { throw "Integration test timeout" }
+if (!$proc.WaitForExit(180000)) {
+    if (Test-Path .\dist\check.log) { Get-Content .\dist\check.log }
+    throw "Integration test timeout"
+}
 Get-Content .\dist\check.log -Encoding utf8
 if ($proc.ExitCode -or !(Select-String -Quiet -SimpleMatch 'OST_CHECK_OK' -Path .\dist\check.log)) { throw "Integration failed" }
