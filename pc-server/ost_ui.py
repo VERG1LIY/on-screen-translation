@@ -58,8 +58,9 @@ class Interface:
         self.cfg = store.load()
         self.root = root = ui.CTk(fg_color=BG)
         root.title("OST   ·   On-screen Translation")
-        root.geometry("900x610")
-        root.minsize(810, 565)
+        small = root.winfo_screenheight() < 710 or root.winfo_screenwidth() < 940
+        root.minsize(750, 488)
+        root.geometry("774x500+3+2" if small else "900x610")
         if (store.bundle / "ost.ico").exists():
             root.after(300, lambda: root.iconbitmap(str(store.bundle / "ost.ico")))
         self.page = None
@@ -104,17 +105,17 @@ class Interface:
         self.tray_button.pack(side="bottom")
         label(side, "Windows   /   0.7.0", DIM, 12).pack(side="bottom", pady=8)
         main = panel(root)
-        main.pack(fill="both", expand=True, padx=25, pady=(20, 21))
+        main.pack(fill="both", expand=True, padx=20, pady=(12, 14))
         self.heading = label(main, "", size=33, bold=True)
         self.heading.pack(fill="x", pady=(1, 3))
         header = panel(main)
-        header.pack(fill="x", pady=(0, 15))
+        header.pack(fill="x", pady=(0, 9))
         self.dot = label(header, "●", LIME, 17)
         self.dot.pack(side="left", padx=(0, 9))
-        self.status = label(header, textvariable=self.state, size=15, bold=True, wraplength=400)
-        self.status.pack(side="left", fill="x", expand=True)
+        self.status = label(header, textvariable=self.state, size=15, bold=True, wraplength=345)
         self.power = button(header, "Остановить", self.power_click, width=116)
         self.power.pack(side="right")
+        self.status.pack(side="left", fill="x", expand=True)
         self.stage = panel(main)
         self.stage.pack(fill="both", expand=True)
         self.pages = {k: panel(self.stage, PANEL if k != "chat" else BG, 28) for k in MODE}
@@ -126,7 +127,8 @@ class Interface:
         if not check:
             self.start_tray()
         self.poll()
-        self.root.after(3000, self.watch_theme)
+        if not check:
+            self.root.after(3000, self.watch_theme)
         self.select(self.cfg.mode if self.cfg.translation else "settings")
         if not self.cfg.translation:
             self.state.set("Выберите модель перевода")
@@ -161,6 +163,13 @@ class Interface:
             for child in widget.winfo_children():
                 walk(child)
         walk(self.root)
+        # CTkScrollableFrame owns a native canvas outside the themed hierarchy.
+        # Rebuild its controls on a palette change, preserving bound variables.
+        self.form.destroy()
+        self.footer.destroy()
+        self.make_settings(self.pages["settings"])
+        if self.busy:
+            self.save_btn.configure(state="disabled")
 
     def make_chat(self, page):
         def chip(parent, name, color):
@@ -175,27 +184,27 @@ class Interface:
         source = panel(page, PANEL, 30)
         source.pack(fill="both", expand=True, pady=(0, 4))
         chip(source, "Русский", SOURCE)
-        self.source = entry(source, hint="Введите ответ или скопируйте фразу в CS2", size=22)
+        self.source = entry(source, hint="Введите ответ или нажмите Ctrl+C в CS2", size=22)
         self.source.configure(height=50, border_width=0, fg_color=PANEL, corner_radius=0,
                               font=font(22, True), placeholder_text_color=DIM)
         self.source.pack(fill="both", expand=True, padx=23, pady=(2, 15))
         result = panel(page, PANEL, 30)
         result.pack(fill="both", expand=True, pady=(4, 0))
         chip(result, "Английский", TARGET)
-        label(result, textvariable=self.result, size=23, bold=True, wraplength=505).pack(
+        label(result, textvariable=self.result, size=23, bold=True, wraplength=448).pack(
             fill="both", expand=True, padx=26, pady=(3, 17))
 
     def make_voice(self, page):
-        label(page, "Субтитры на ПК", size=23, bold=True).pack(fill="x", padx=25, pady=(22, 3))
+        label(page, "Субтитры на ПК", size=23, bold=True).pack(fill="x", padx=25, pady=(12, 2))
         label(page, "Звук Windows   ·   Английский → Русский", DIM).pack(fill="x", padx=25)
         self.device = label(page, "", LIME)
         self.device.pack(fill="x", padx=25, pady=(8, 4))
         self.overlay = button(page, "Показать субтитры", lambda: self.session.command("toggle"),
                               True, state="disabled")
-        self.overlay.pack(fill="x", padx=25, pady=(10, 23))
+        self.overlay.pack(fill="x", padx=25, pady=(6, 14))
         label(page, "Подключение Android", size=17, bold=True).pack(fill="x", padx=25)
         label(page, "Укажите IPv4 в настройках для перевода по Wi-Fi.", DIM,
-              wraplength=480).pack(fill="x", padx=25, pady=(2, 6))
+              wraplength=445).pack(fill="x", padx=25, pady=(2, 6))
         row = panel(page)
         row.pack(fill="x", padx=25, pady=8)
         self.copy = button(row, "Копировать", self.copy_code, width=120, state="disabled")
@@ -205,7 +214,9 @@ class Interface:
         field.pack(fill="x", expand=True, side="left")
 
     def make_settings(self, page):
-        form = ui.CTkScrollableFrame(page, fg_color=PANEL, scrollbar_button_color=LINE)
+        self.footer = footer = panel(page)
+        footer.pack(fill="x", side="bottom", padx=20, pady=12)
+        self.form = form = ui.CTkScrollableFrame(page, fg_color=PANEL, scrollbar_button_color=LINE)
         form.pack(fill="both", expand=True, padx=12, pady=(10, 0))
         for title, var, voice in (("Модель перевода · GGUF", self.model, False),
                                    ("Распознавание · папка faster-whisper", self.speech, True)):
@@ -216,8 +227,8 @@ class Interface:
             button(row, "Папка", lambda v=var: self.open_dir(v.get()), width=68).pack(side="right", padx=6)
             control = entry(row, var, size=13)
             control.pack(side="left", fill="x", expand=True)
-            control.xview_moveto(1)
-        label(form, "Полный путь виден в поле. Для чата достаточно GGUF.", DIM, 13).pack(fill="x", padx=9)
+            control.xview_moveto(0)
+        label(form, "Для чата достаточно файла GGUF.", DIM, 13).pack(fill="x", padx=9)
         row = panel(form)
         row.pack(fill="x", padx=8, pady=(11, 6))
         for text, variable, values in (("Перевод субтитров", self.backend, ["CPU", "GPU"]),
@@ -226,15 +237,13 @@ class Interface:
             group.pack(side="left", expand=True, fill="x", padx=(0, 8))
             label(group, text, DIM, 13).pack(fill="x")
             ui.CTkOptionMenu(group, variable=variable, values=values, height=35, font=font(),
-                             fg_color=FIELD, button_color=LINE, button_hover_color=SOFT).pack(fill="x")
+                             fg_color=FIELD, text_color=TEXT, button_color=LINE, button_hover_color=SOFT).pack(fill="x")
         label(form, "IPv4 для Android · пустое поле оставляет только ПК", DIM, 13).pack(fill="x", padx=9)
         entry(form, self.ip).pack(fill="x", padx=8, pady=(0, 9))
         for title, var in (("Звуковой сигнал в чате CS2", self.sound),
                            ("Перепроверить SHA-256 при запуске субтитров", self.full)):
             ui.CTkCheckBox(form, text=title, variable=var, font=font(), fg_color=LIME,
                            checkmark_color=BG, hover_color=SOFT).pack(anchor="w", padx=10, pady=5)
-        footer = panel(page)
-        footer.pack(fill="x", side="bottom", padx=20, pady=12)
         button(footer, "Найти модели", self.find_models, width=134).pack(side="left")
         self.save_btn = button(footer, "Сохранить и применить", self.apply, True, width=194)
         self.save_btn.pack(side="right")
