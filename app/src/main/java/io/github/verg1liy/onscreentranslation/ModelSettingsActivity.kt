@@ -170,7 +170,7 @@ class ModelSettingsActivity : Activity() {
         ui.add(lanCard, ui.button("Сканировать QR-код", primary = true) {
             if (!pairingBusy) {
                 val scanner = IntentIntegrator(this)
-                scanner.setDesiredBarcodeFormats(IntentIntegrator.QR_CODE_TYPES)
+                scanner.setDesiredBarcodeFormats(listOf("QR_CODE"))
                 scanner.setPrompt("Наведите камеру на QR-код OST")
                 scanner.setBeepEnabled(false)
                 scanner.setBarcodeImageEnabled(false)
