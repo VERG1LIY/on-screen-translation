@@ -2,7 +2,7 @@ name: Prepare local signing kit for OST 0.8.1
 on:
   push:
     branches: [main]
-    paths: ['.github/workflows/ost-sign-tools.yml', 'scripts/Sign-OST.ps1', 'scripts/Sign-OST.cmd']
+    paths: ['.github/workflows/ost-sign-tools.yml', 'scripts/Sign-OST.ps1', 'scripts/Sign-OST.cmd', 'scripts/OfflineSign.java', 'scripts/Publish-OST.*']
   workflow_dispatch:
 permissions:
   contents: read
@@ -31,7 +31,7 @@ jobs:
           cp tools/usr/share/java/apksigner.jar kit/
           cp tools/usr/share/doc/apksigner/copyright kit/NOTICE.txt
           cp /usr/share/common-licenses/Apache-2.0 kit/LICENSE.txt
-          cp scripts/Sign-OST.* kit/
+          cp scripts/Sign-OST.* scripts/Publish-OST.* scripts/OfflineSign.java kit/
       - name: Require successful Android checks on main
         env:
           GH_TOKEN: ${{ github.token }}
@@ -57,12 +57,31 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: OST-Signing-Kit-0.8.1
-      - name: Check Windows signing and repeat with the same disposable CI key
+      - name: Test signing with an existing JKS and a separate key password
         shell: powershell
         run: |
-          .\Sign-OST.ps1 -TestOnly
-          .\Sign-OST.ps1 -TestOnly
+          $d = Join-Path $env:RUNNER_TEMP 'ost-test-key'
+          New-Item -ItemType Directory $d | Out-Null
+          $file = Join-Path $d 'sample.jks'
+          $other = Join-Path $d 'other.jks'
+          foreach ($item in $file,$other) {
+            keytool -genkeypair -storetype JKS -keystore $item -storepass fixture-store -keypass fixture-key -alias customAlias -keyalg RSA -keysize 2048 -validity 30 -dname CN=Disposable
+            if ($LASTEXITCODE) { throw 'Fixture failed' }
+          }
+          $original = (Get-FileHash $file).Hash
+          foreach ($i in 1,2) {
+            java -cp apksigner.jar OfflineSign.java $file
+            if ($LASTEXITCODE) { throw 'Signing failed' }
+            .\Publish-OST.ps1 -VerifyOnly
+          }
+          if ($original -ne (Get-FileHash $file).Hash) { throw 'Key modified' }
           python -c "import zipfile; a,b=map(zipfile.ZipFile,['next-unsigned.apk','OST-Android.apk']); assert sorted(a.namelist())==sorted(b.namelist()) and all(a.read(n)==b.read(n) for n in a.namelist())"
+          if ($LASTEXITCODE) { throw 'Payload differs' }
+          java -cp apksigner.jar OfflineSign.java $other
+          if (!$LASTEXITCODE -or (Test-Path signed.sha256)) { throw 'Unapproved key accepted' }
+          java -cp apksigner.jar OfflineSign.java "$d\missing.jks"
+          if (!$LASTEXITCODE -or (Test-Path "$d\missing.jks")) { throw 'Missing key accepted' }
+          exit 0
   draft:
     needs: test
     runs-on: ubuntu-latest
@@ -89,4 +108,6 @@ jobs:
           if ! gh release view "$TAG" --json isDraft > /dev/null 2>&1; then
             gh release create "$TAG" --target "$GITHUB_SHA" --draft --title "OST 0.8.1 · Постоянная подпись и обновления Android" --notes-file notes.md OST.exe
           fi
-          gh release view "$TAG" --json isDraft,url,targetCommitish
+          gh release view "$TAG" --json isDraft,url,targetCommitish,databaseId > draft.json
+          jq -e '.isDraft' draft.json
+          gh api --method PATCH "repos/$GH_REPO/releases/$(jq -r .databaseId draft.json)" -f target_commitish="$GITHUB_SHA" --jq '{draft,target_commitish,html_url}' 

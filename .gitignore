@@ -8,3 +8,15 @@ local.properties
 *.apk
 *.jks
 *.keystore
+
+# Android signing material stays outside version control.
+*.[jJ][kK][sS]
+*.keystore
+*.p12
+*.pfx
+*.pkcs12
+*.pk8
+*.key
+key.properties
+keystore.properties
+.ost-signing/
