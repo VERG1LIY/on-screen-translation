@@ -1,0 +1,27 @@
+name: Compare published APK signers
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/apk-certificates.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  signatures:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Verify published Android releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sdk=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft == false) | .tag_name as $tag | .assets[] | select(.name | endswith(".apk")) | [$tag,.id,.digest] | @tsv' > list
+          while read -r tag asset digest; do
+            gh api "repos/$GITHUB_REPOSITORY/releases/assets/$asset" -H 'Accept: application/octet-stream' > app.apk
+            if [[ "$digest" == sha256:* ]]; then echo "${digest#sha256:}  app.apk" | sha256sum -c -; fi
+            "$sdk" verify --print-certs app.apk > cert
+            package=$("${sdk%/*}/aapt" dump badging app.apk | sed -n '1p')
+            echo "APK $tag $package $(grep 'certificate SHA-256 digest:' cert)"
+          done < list
