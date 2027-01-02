@@ -1,0 +1,21 @@
+name: Prepare offline Android signing tools
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/ost-sign-tools.yml']
+  workflow_dispatch:
+permissions: {}
+jobs:
+  packages:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Fetch distribution packages verified by apt
+        run: |
+          sudo apt-get update -qq
+          apt-get download apksigner libapksig-java
+          sha256sum *.deb
+      - uses: actions/upload-artifact@v4
+        with:
+          name: signing-tools
+          path: '*.deb'
+          retention-days: 1
