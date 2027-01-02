@@ -96,18 +96,17 @@ jobs:
           gh api "repos/$GH_REPO/compare/$SOURCE...$GITHUB_SHA" | jq -e '(.status=="ahead" or .status=="identical") and (.files|length)<300 and all(.files[]; (.filename|startswith("app/")|not))'
           gh release download v0.8.1 -p OST.exe
           echo "f29a856c08c7aed924b0f9791cb0efcfce8103e1ba0d4424b18da38aa708c4b8  OST.exe" | sha256sum -c -
-          cat > notes.md <<'NOTES'
-          ## Установка OST для Android
-          Скачайте **OST-Android.apk**. Это первый выпуск со стабильным идентификатором и постоянной подписью. Он устанавливается рядом с прежними версиями. Для работы по Wi-Fi привяжите ПК заново. Параметры из Preview автоматически не переносятся.
-
-          ## Обновления
-          Откройте «Обновления». OST проверит публичные выпуски GitHub и сама скачает новую версию. Вводить токен не нужно. После проверки файла подтвердите установку в Android.
-
-          Для Windows приложена проверенная версия OST.exe из v0.8.1 без изменений. Контрольные суммы обоих файлов находятся в SHA256SUMS.txt.
-          NOTES
-          if ! gh release view "$TAG" --json isDraft > /dev/null 2>&1; then
-            gh release create "$TAG" --target "$GITHUB_SHA" --draft --title "OST 0.8.1 · Постоянная подпись и обновления Android" --notes-file notes.md OST.exe
-          fi
-          gh release view "$TAG" --json isDraft,url,targetCommitish,databaseId > draft.json
-          jq -e '.isDraft' draft.json
-          gh api --method PATCH "repos/$GH_REPO/releases/$(jq -r .databaseId draft.json)" -f target_commitish="$GITHUB_SHA" --jq '{draft,target_commitish,html_url}' 
+          # Bind the reviewed Windows asset to the Android release without creating duplicate drafts.
+          id=507514537
+          endpoint="repos/$GH_REPO/releases/$id"
+          gh api "$endpoint" | jq -e --arg tag "$TAG" '
+            .draft and (.tag_name==$tag or .tag_name=="untagged-0f284d9fde623e995f4f")
+            and (.assets | length)==1 and .assets[0].name=="OST.exe"
+            and .assets[0].digest=="sha256:f29a856c08c7aed924b0f9791cb0efcfce8103e1ba0d4424b18da38aa708c4b8"'
+          gh api --method PATCH "$endpoint" -f tag_name="$TAG" -F draft=true -f target_commitish="$GITHUB_SHA" --jq '{draft,tag_name,target_commitish,html_url}'
+          for attempt in 1 2 3 4; do
+            if gh release view "$TAG" --json isDraft,tagName,targetCommitish,databaseId | jq -e --arg tag "$TAG" --arg sha "$GITHUB_SHA" --argjson id "$id" '
+              .isDraft and .tagName==$tag and .targetCommitish==$sha and .databaseId==$id'; then exit 0; fi
+            sleep 3
+          done
+          exit 1
