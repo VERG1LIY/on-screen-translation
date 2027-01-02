@@ -14,6 +14,7 @@ def box_for(a, b):
 
 
 def lines_from(rows, width, height):
+    blocks = []
     for quad, raw, score in rows or ():
         text = " ".join(raw.split())
         if not re.search("[A-Za-z]", text):
@@ -22,7 +23,22 @@ def lines_from(rows, width, height):
         left, top = max(0, int(min(xs))), max(0, int(min(ys)))
         right, bottom = min(width, round(max(xs))), min(height, round(max(ys)))
         if left < right and top < bottom:
-            yield (left, top, right, bottom), text
+            blocks.append(((left, top, right, bottom), text))
+
+    # OCR can split a heading at a word space. Keep nearby words in one
+    # translation request, but don't join distinct columns or separate rows.
+    merged = []
+    for (x,y,r,b), text in sorted(blocks):
+        for i in range(len(merged)-1, -1, -1):
+            (left,top,right,bottom), prefix = merged[i]
+            small, large = sorted((bottom-top, b-y))
+            if (small >= large*.65 and abs(top+bottom-y-b) <= small*.55
+                    and -small*.2 <= x-right <= small*.6):
+                merged[i] = ((left,min(top,y),r,max(bottom,b)), prefix + " " + text)
+                break
+        else:
+            merged.append(((x,y,r,b), text))
+    return sorted(merged, key=lambda item: (item[0][1], item[0][0]))
 
 
 def recognize(image):
@@ -63,9 +79,7 @@ def tile(image, rect, text):
         a,b,c,d = draw.multiline_textbbox((0,0), label, font=font, spacing=1, align="center")
         if c-a <= width and d-b <= height:
             break
-    if not text.strip():
-        return
-    layer = Image.new("RGBA", (max(1,c-a+4), max(1,d-b+4)))
+    layer = Image.new("RGBA", (max(1,round(c-a)+4), max(1,round(d-b)+4)))
     paint = ImageDraw.Draw(layer)
     paint.multiline_text((2-a,2-b), label, font=font, fill="white", spacing=1, align="center",
                          stroke_width=1, stroke_fill="#151923")

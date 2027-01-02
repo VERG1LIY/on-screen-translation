@@ -9,6 +9,36 @@ sys.path.insert(0, str(Path(__file__).parent / "cs2"))
 from ost_config import Store, WHISPER, MODEL, DIGEST
 
 
+class RegionTests(unittest.TestCase):
+    def test_drag_and_clipping(self):
+        from ost_region import box_for, lines_from
+        for a,b in [((400,240),(0,0)), ((0,240),(400,0)),((0,0),(400,240)),((400,0),(0,240))]:
+            self.assertEqual(box_for(a,b),(0,0,400,240))
+        rows = [([(-6,18),(218,20),(216,70),(11,70)], ' More new products ',0.95),
+                ([(300,191),(430,191),(430,267),(300,265)], 'Learn More',0.99)]
+        lines = list(lines_from(rows,400,240))
+        self.assertEqual([r for r,t in lines],[(0,18,218,70),(300,191,400,240)])
+
+    def test_merge_same_line_words_only(self):
+        from ost_region import lines_from
+        def row(x, y, text):
+            return [(x,y),(x+80,y),(x+80,y+24),(x,y+24)], text, .97
+        rows = [row(100,9,"products"),row(10,10,"More new"),row(240,10,"Prices"),row(10,42,"Help")]
+        self.assertEqual(lines_from(rows,400,240), [
+            ((10,9,180,34),"More new products"), ((240,10,320,34),"Prices"), ((10,42,90,66),"Help")])
+
+    def test_label_fits_ocr_box(self):
+        from PIL import Image
+        from ost_region import tile
+        for width in range(1,182,4):
+            im = Image.new("RGB",(400,240))
+            rect = 70,18,70+width,70
+            tile(im,rect,'Узнать больше')
+            left,top,right,bottom = im.getbbox()
+            self.assertTrue(left >= rect[0]-3 and top >= rect[1]-3)
+            self.assertTrue(right <= rect[2]+3 and bottom <= rect[3]+3)
+
+
 class PaletteTests(unittest.TestCase):
     def test_tonal_surfaces_and_text(self):
         from ost_palette import rgb, tones
