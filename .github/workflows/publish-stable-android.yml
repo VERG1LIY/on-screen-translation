@@ -29,7 +29,8 @@ jobs:
           [[ "$CERT" =~ ^[a-f0-9]{64}$ && "$APK_HASH" =~ ^[a-f0-9]{64}$ ]]
           gh api "repos/$GH_REPO/actions/runs/$BUILD" | jq -e --arg sha "$SOURCE" '.conclusion=="success" and .head_branch=="main" and .head_sha==$sha'
           gh release view "$TAG" --json isDraft,targetCommitish,databaseId > draft.json
-          jq -e --arg sha "$SOURCE" '.isDraft and .targetCommitish==$sha' draft.json
+          jq -e --arg sha "$GITHUB_SHA" '.isDraft and .targetCommitish==$sha' draft.json
+          gh api "repos/$GH_REPO/compare/$SOURCE...$GITHUB_SHA" | jq -e '(.status=="ahead" or .status=="identical") and (.files|length)<300 and all(.files[]; (.filename|startswith("app/")|not))' 
           gh release download "$TAG" -p OST-Android.apk -p OST.exe
           echo "$APK_HASH  OST-Android.apk" | sha256sum -c -
           echo "f29a856c08c7aed924b0f9791cb0efcfce8103e1ba0d4424b18da38aa708c4b8  OST.exe" | sha256sum -c -

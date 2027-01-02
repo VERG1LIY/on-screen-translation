@@ -63,7 +63,7 @@ Set-Content -Path $Pin -Value $Digest -Encoding ASCII
 Write-Host "Certificate: $Digest"
 if ($TestOnly) { return }
 if (!$Pinned) {
-    $Digest | gh secret set OST_CERT_SHA256 --repo $Repo
+    gh secret set OST_CERT_SHA256 --body $Digest --repo $Repo
     Assert-OstCommand 'Saving public certificate fingerprint'
 }
 $Draft = gh release view $Tag --repo $Repo --json isDraft --jq .isDraft

@@ -74,6 +74,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          gh api "repos/$GH_REPO/compare/$SOURCE...$GITHUB_SHA" | jq -e '(.status=="ahead" or .status=="identical") and (.files|length)<300 and all(.files[]; (.filename|startswith("app/")|not))'
           gh release download v0.8.1 -p OST.exe
           echo "f29a856c08c7aed924b0f9791cb0efcfce8103e1ba0d4424b18da38aa708c4b8  OST.exe" | sha256sum -c -
           cat > notes.md <<'NOTES'
@@ -86,6 +87,6 @@ jobs:
           Для Windows приложена проверенная версия OST.exe из v0.8.1 без изменений. Контрольные суммы обоих файлов находятся в SHA256SUMS.txt.
           NOTES
           if ! gh release view "$TAG" --json isDraft > /dev/null 2>&1; then
-            gh release create "$TAG" --target "$SOURCE" --draft --title "OST 0.8.1 · Постоянная подпись и обновления Android" --notes-file notes.md OST.exe
+            gh release create "$TAG" --target "$GITHUB_SHA" --draft --title "OST 0.8.1 · Постоянная подпись и обновления Android" --notes-file notes.md OST.exe
           fi
           gh release view "$TAG" --json isDraft,url,targetCommitish
