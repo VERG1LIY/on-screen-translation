@@ -8,7 +8,7 @@ import java.util.*;
 import javax.swing.JFileChooser;
 import javax.swing.filechooser.FileNameExtensionFilter;
 
-/** Local JDK 17+ source launcher. Never opens network connections. */
+/** Local Windows signing helper. Never opens network connections. */
 class OfflineSign {
     static final String APK_HASH = "6b91cb00bad21b01d245f6a6ab8d6750921401ff652bd87eec119c9fa453e4d1";
     static final Path INPUT = Path.of("next-unsigned.apk");
@@ -31,7 +31,7 @@ class OfflineSign {
         require(Files.isRegularFile(p, LinkOption.NOFOLLOW_LINKS), "Select an existing local file");
         Path real = p.toRealPath();
         require(real.getRoot().toString().length()==3,"Use a local drive");
-        require(!real.startsWith(Path.of("").toRealPath()), "Keep the key outside the kit");
+        require(!real.startsWith(Path.of("").toRealPath()), "Extract the signing kit to a different folder, separate from the key");
         for (String name : List.of("OneDrive","OneDriveCommercial","OneDriveConsumer","GITHUB_WORKSPACE")) {
             String root = System.getenv(name);
             if (root != null && !root.isBlank()) require(!real.startsWith(Path.of(root)), "Use a private local folder");
@@ -110,7 +110,7 @@ class OfflineSign {
             System.out.println("Verified OST-Android.apk. Nothing uploaded. Run Publish-OST.cmd separately.");
         } catch (Exception e) {
             System.err.println(e instanceof IllegalArgumentException ? e.getMessage() :
-                "Signing failed. Check the original keystore, passwords, certificate and JDK 17+.");
+                "Signing failed. Check the original keystore, passwords, certificate and extracted runtime.");
             System.exit(1);
         }
     }

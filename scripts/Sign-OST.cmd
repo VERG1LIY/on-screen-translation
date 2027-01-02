@@ -1,11 +1,7 @@
 @echo off
 setlocal
-cd /d "%~dp0"
-set "JAVA_TOOL_OPTIONS="
-set "JDK_JAVA_OPTIONS="
-set "_JAVA_OPTIONS="
-java -version
-if errorlevel 1 goto done
+cd /d "%~dp0" || exit /b 1
 powershell.exe -NoProfile -File "%~dp0Sign-OST.ps1"
-:done
+set "result=%errorlevel%"
 pause
+exit /b %result%

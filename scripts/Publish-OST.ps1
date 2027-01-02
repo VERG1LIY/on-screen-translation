@@ -17,7 +17,8 @@ foreach ($Name in 'OST-Android.apk','signed.sha256','apksigner.jar') {
 if ((Get-FileHash -LiteralPath $Signer).Hash -ne 'b545f2e247e44364e59e19057da0af10499b83c10113c50c7bd1508ed3ff018f') { throw 'Signing tool changed' }
 $Hash = (Get-FileHash -LiteralPath $Output).Hash.ToLowerInvariant()
 if ($Hash -ne (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'signed.sha256') -Raw).Trim()) { throw 'APK changed after signing' }
-$Report = & java -jar $Signer verify --print-certs $Output
+. "$PSScriptRoot\Runtime-OST.ps1"
+$Report = & $Java -jar $Signer verify --print-certs $Output
 Assert-OstCommand 'Signature verification'
 $Line = @($Report | Where-Object { $_ -match '^Signer #1 certificate SHA-256 digest: [0-9a-f]{64}$' })
 if ($Line.Count -ne 1) { throw 'Unexpected signer' }

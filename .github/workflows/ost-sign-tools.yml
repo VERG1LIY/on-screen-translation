@@ -2,7 +2,7 @@ name: Prepare local signing kit for OST 0.8.1
 on:
   push:
     branches: [main]
-    paths: ['ANDROID-SIGNING.md', '.github/workflows/ost-sign-tools.yml', 'scripts/Sign-OST.ps1', 'scripts/Sign-OST.cmd', 'scripts/OfflineSign.java', 'scripts/Publish-OST.*']
+    paths: ['scripts/Runtime-OST.ps1', 'ANDROID-SIGNING.md', '.github/workflows/ost-sign-tools.yml', 'scripts/Sign-OST.ps1', 'scripts/Sign-OST.cmd', 'scripts/OfflineSign.java', 'scripts/Publish-OST.*']
   workflow_dispatch:
 permissions:
   contents: read
@@ -31,7 +31,7 @@ jobs:
           cp tools/usr/share/java/apksigner.jar kit/
           cp tools/usr/share/doc/apksigner/copyright kit/NOTICE.txt
           cp /usr/share/common-licenses/Apache-2.0 kit/LICENSE.txt
-          cp ANDROID-SIGNING.md scripts/Sign-OST.* scripts/Publish-OST.* scripts/OfflineSign.java kit/
+          cp scripts/Runtime-OST.ps1 ANDROID-SIGNING.md scripts/Sign-OST.* scripts/Publish-OST.* scripts/OfflineSign.java kit/
       - name: Require successful Android checks on main
         env:
           GH_TOKEN: ${{ github.token }}
@@ -47,19 +47,42 @@ jobs:
           sha256sum kit/next-unsigned.apk | cut -d' ' -f1 > kit/unsigned.sha256
       - uses: actions/upload-artifact@v4
         with:
-          name: OST-JKS-Kit-0.8.1
+          name: ost-inputs
           path: kit/*
-          retention-days: 90
+          retention-days: 1
   test:
     needs: kit
     runs-on: windows-latest
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: OST-JKS-Kit-0.8.1
-      - name: Test signing with an existing JKS and a separate key password
+          name: ost-inputs
+          path: kit
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          architecture: x64
+      - name: Compile signer and include a private Java runtime
+        shell: powershell
+        working-directory: kit
+        run: |
+          javac --release 17 -encoding UTF-8 -proc:none -cp apksigner.jar OfflineSign.java
+          if ($LASTEXITCODE) { throw 'Compilation failed' }
+          jlink --add-modules java.desktop,jdk.crypto.ec,jdk.crypto.mscapi,java.naming,java.management,java.security.jgss,jdk.charsets,jdk.localedata --strip-debug --no-header-files --no-man-pages --compress=2 --output runtime
+          if ($LASTEXITCODE) { throw 'Bundling Java failed' }
+          Copy-Item "$env:JAVA_HOME\release" runtime\jdk-release.txt
+          $version = (Get-Content "$env:JAVA_HOME\release" | Where-Object { $_ -like 'JAVA_RUNTIME_VERSION=*' }).Split('"')[1].Split('-')[0]
+          $tag = "jdk-$version".Replace('+','%2B')
+          "Eclipse Temurin 17. See runtime/legal for notices. Corresponding sources: https://github.com/adoptium/temurin17-binaries/releases/download/$tag/OpenJDK17U-jdk-sources_$($version.Replace('+','_')).tar.gz" | Set-Content -Encoding ascii runtime\SOURCE.txt
+          .\runtime\bin\java.exe -version
+          if ($LASTEXITCODE) { throw 'Java runtime unavailable' }
+      - name: Test the actual Windows launcher in a Cyrillic directory with spaces
         shell: powershell
         run: |
+          $dest = Join-Path $env:RUNNER_TEMP 'моя подпись для приложений'
+          Copy-Item kit $dest -Recurse
+          Set-Location -LiteralPath $dest
           $d = Join-Path $env:RUNNER_TEMP 'ost-test-key'
           New-Item -ItemType Directory $d | Out-Null
           $file = Join-Path $d 'sample.jks'
@@ -70,18 +93,27 @@ jobs:
           }
           $original = (Get-FileHash $file).Hash
           foreach ($i in 1,2) {
-            java -cp apksigner.jar OfflineSign.java $file
+            $env:OST_FIXTURE = $file
+            ' ' | .\Sign-OST.cmd
             if ($LASTEXITCODE) { throw 'Signing failed' }
             .\Publish-OST.ps1 -VerifyOnly
           }
           if ($original -ne (Get-FileHash $file).Hash) { throw 'Key modified' }
           python -c "import zipfile; a,b=map(zipfile.ZipFile,['next-unsigned.apk','OST-Android.apk']); assert sorted(a.namelist())==sorted(b.namelist()) and all(a.read(n)==b.read(n) for n in a.namelist())"
           if ($LASTEXITCODE) { throw 'Payload differs' }
-          java -cp apksigner.jar OfflineSign.java $other
-          if (!$LASTEXITCODE -or (Test-Path signed.sha256)) { throw 'Unapproved key accepted' }
-          java -cp apksigner.jar OfflineSign.java "$d\missing.jks"
-          if (!$LASTEXITCODE -or (Test-Path "$d\missing.jks")) { throw 'Missing key accepted' }
+          Copy-Item $file .\inside.jks
+          foreach ($case in @($other, "$d\missing.jks", "$dest\inside.jks")) {
+            $env:OST_FIXTURE = $case
+            ' ' | .\Sign-OST.cmd
+            if (!$LASTEXITCODE -or (Test-Path signed.sha256)) { throw 'Unsafe selection accepted' }
+          }
+          if (Test-Path "$d\missing.jks") { throw 'Created key' }
           exit 0
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OST-JKS-Kit-0.8.1-Windows-x64
+          path: kit/
+          retention-days: 90
   draft:
     needs: test
     runs-on: ubuntu-latest
