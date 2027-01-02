@@ -1,0 +1,73 @@
+name: Publish OST v0.8.1
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish-ost-081.yml']
+permissions: {}
+jobs:
+  publish:
+    if: github.repository == 'VERG1LIY/on-screen-translation' && github.event.before == 'e47379f6fc16febd5bf1858d201001ed0c6b5d7d' && github.event.head_commit.message == 'Publish the verified OST v0.8.1 builds'
+    permissions:
+      contents: write
+      actions: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      SOURCE_SHA: 'e47379f6fc16febd5bf1858d201001ed0c6b5d7d'
+      TAG: v0.8.1
+    steps:
+      - name: Verify the tested artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          fetch_build() {
+            local run="$1" artifact="$2" digest="$3" file="$4" build_sha="$5"
+            gh api "repos/$GH_REPO/actions/runs/$run" | jq -e --arg sha "$build_sha" '.head_sha == $sha and .conclusion == "success" and .head_branch == "feature/ost-windows"'
+            gh api "repos/$GH_REPO/actions/artifacts/$artifact/zip" > build.zip
+            echo "$digest  build.zip" | sha256sum --check
+            unzip -p build.zip "$file" > "$file"
+            test -s "$file"
+          }
+          fetch_build 53279108096 18458511128 7b215d51c8b19c75c903fbb9138b3ed0be4e220caaa99b244bbe7c0ec9e509dc OST.exe 1803fa43944886a1784c0fdc363672c8f9dcb4fb
+          fetch_build 53279359459 18458148157 504b55694e53dc78e83f451f05446e104593a5a008e7f2054ddab070dfb9e293 OST-Android-preview.apk e47379f6fc16febd5bf1858d201001ed0c6b5d7d
+          echo 'f29a856c08c7aed924b0f9791cb0efcfce8103e1ba0d4424b18da38aa708c4b8  OST.exe' | sha256sum --check
+          echo '5a3e9c0b44f81dd60295683c040a6e10ad4e904bfd93cbe7f6d861ea9125b34b  OST-Android-preview.apk' | sha256sum --check
+          file OST.exe | grep 'PE32+'
+          unzip -tq OST-Android-preview.apk
+          sha256sum OST.exe OST-Android-preview.apk | tee SHA256SUMS.txt
+      - name: Create and verify release assets before publishing
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > notes.md <<'NOTES'
+          ## Что изменилось
+
+          - В OST для Windows и Android появилась привязка телефона по QR-коду. Одноразовое приглашение действует до двух минут и отменяется при закрытии окна.
+          - Удалён UDP-автопоиск на порту 8444. Телефон подключается напрямую по HTTPS на TCP 8443 и сверяет ключ ПК.
+          - Если камера недоступна, одноразовый код можно скопировать и ввести вручную.
+
+          ## Как обновить и подключить
+
+          1. Закройте OST через меню в трее. Замените **OST.exe** в папке pc-server. Веса моделей в сборку не входят.
+          2. Установите **OST-Android-preview.apk**. Это отдельная версия OST Preview для Android 10 и новее. Из-за временной подписи может потребоваться удаление предыдущей Preview. Сначала сохраните параметры подключения.
+          3. Подключите оба устройства к одной домашней сети. На ПК откройте «Настройки» → «Найти IPv4», проверьте адрес и нажмите «Сохранить и применить».
+          4. В «Субтитрах» нажмите «Подключить телефон». На телефоне откройте «Модели» → «ПК по Wi-Fi» → «Сканировать QR-код». Сканируйте код только со своего ПК.
+
+          При смене IPv4 обновите адрес на обоих устройствах или выполните привязку повторно.
+
+          [Инструкция](https://github.com/VERG1LIY/on-screen-translation/blob/v0.8.1/WINDOWS.md) · [Проверка Windows](https://github.com/VERG1LIY/on-screen-translation/actions/runs/53279108096) · [Проверка Android](https://github.com/VERG1LIY/on-screen-translation/actions/runs/53279359459)
+
+          В тестах проверены генерация и чтение QR-кода на Windows и привязка по HTTPS с ручным вводом на эмуляторе Android. Сканирование камерой физического телефона ещё не проверено. Контрольные суммы приведены в SHA256SUMS.txt.
+          NOTES
+          gh release create "$TAG" --target "$SOURCE_SHA" --draft --title "OST 0.8.1 · Подключение телефона по QR-коду" --notes-file notes.md OST.exe OST-Android-preview.apk SHA256SUMS.txt
+          release_id=$(gh release view "$TAG" --json databaseId --jq .databaseId)
+          gh api "repos/$GH_REPO/releases/$release_id" > draft.json
+          jq -e --arg sha "$SOURCE_SHA" '.draft and .target_commitish == $sha and (.assets | length) == 3' draft.json
+          for file in OST.exe OST-Android-preview.apk SHA256SUMS.txt; do
+            expected="sha256:$(sha256sum "$file" | cut -d' ' -f1)"
+            jq -e --arg name "$file" --arg digest "$expected" 'any(.assets[]; .name == $name and .digest == $digest and .state == "uploaded")' draft.json
+          done
+          gh release edit "$TAG" --draft=false --latest
+          gh release view "$TAG" --json url,assets,isDraft
