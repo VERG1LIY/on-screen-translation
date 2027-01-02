@@ -52,13 +52,13 @@ class OfflineSign {
     }
     public static void main(String[] args) {
         try {
-            boolean fixture = args.length==1 && "true".equals(System.getenv("GITHUB_ACTIONS"));
+            boolean fixture = args.length==1 && "--fixture".equals(args[0]) && "true".equals(System.getenv("GITHUB_ACTIONS"));
             require(args.length==0 || fixture,"Unexpected arguments");
             require(sha(Files.readAllBytes(INPUT)).equals(APK_HASH),"Wrong unsigned APK");
             Files.deleteIfExists(RECEIPT);
             Console console = System.console();
             require(fixture || console!=null,"Run Sign-OST.cmd in a local console");
-            Path keyPath = fixture ? localFile(Path.of(args[0])) : choose();
+            Path keyPath = fixture ? localFile(Path.of(System.getenv("OST_FIXTURE"))) : choose();
             Path state = (fixture ? keyPath.getParent() : Path.of(System.getenv("LOCALAPPDATA"),"OST","signing"));
             Path pin = state.resolve("certificate.sha256");
             char[] password = fixture ? "fixture-store".toCharArray() : console.readPassword("Keystore password: ");

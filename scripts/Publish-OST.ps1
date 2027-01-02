@@ -24,7 +24,7 @@ $Line = @($Report | Where-Object { $_ -match '^Signer #1 certificate SHA-256 dig
 if ($Line.Count -ne 1) { throw 'Unexpected signer' }
 $Digest = ($Line[0] -split ' ')[-1]
 $Pin = Join-Path $env:LOCALAPPDATA 'OST\signing\certificate.sha256'
-if ($VerifyOnly -and $env:GITHUB_ACTIONS -eq 'true') { $Pin = Join-Path $env:RUNNER_TEMP 'ost-test-key\certificate.sha256' }
+if ($VerifyOnly -and $env:GITHUB_ACTIONS -eq 'true') { $Pin = Join-Path (Split-Path -Parent $env:OST_FIXTURE) 'certificate.sha256' }
 if (!(Test-Path -LiteralPath $Pin) -or (Get-Content -LiteralPath $Pin -Raw).Trim() -ne $Digest) { throw 'Certificate mismatch' }
 Write-Host "Public fingerprint: $Digest"
 if ($VerifyOnly) { return }

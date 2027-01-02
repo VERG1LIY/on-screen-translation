@@ -7,6 +7,6 @@ if ((Get-FileHash -LiteralPath '.\apksigner.jar').Hash -ne $jar) { throw 'Signin
 . "$PSScriptRoot\Runtime-OST.ps1"
 if (!(Test-Path -LiteralPath '.\OfflineSign.class' -PathType Leaf)) { throw 'Extract OfflineSign.class from the full kit ZIP.' }
 $testArgs = @()
-if ($env:GITHUB_ACTIONS -eq 'true' -and $env:OST_FIXTURE) { $testArgs += $env:OST_FIXTURE }
+if ($env:GITHUB_ACTIONS -eq 'true' -and $env:OST_FIXTURE) { $testArgs += '--fixture' }
 & $Java -cp 'apksigner.jar;.' OfflineSign @testArgs
 if ($LASTEXITCODE -ne 0) { throw 'Signing stopped. No upload was performed.' }

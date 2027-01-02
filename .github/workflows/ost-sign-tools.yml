@@ -77,14 +77,22 @@ jobs:
           "Eclipse Temurin 17. See runtime/legal for notices. Corresponding sources: https://github.com/adoptium/temurin17-binaries/releases/download/$tag/OpenJDK17U-jdk-sources_$($version.Replace('+','_')).tar.gz" | Set-Content -Encoding ascii runtime\SOURCE.txt
           .\runtime\bin\java.exe -version
           if ($LASTEXITCODE) { throw 'Java runtime unavailable' }
-      - name: Test the actual Windows launcher in a Cyrillic directory with spaces
+      - name: Test Windows CMD with a Cyrillic key directory and a separate kit
         shell: powershell
         run: |
           $dest = Join-Path $env:RUNNER_TEMP 'моя подпись для приложений'
           Copy-Item kit $dest -Recurse
-          Set-Location -LiteralPath $dest
-          $d = Join-Path $env:RUNNER_TEMP 'ost-test-key'
+          $d = $dest
+          Set-Location -LiteralPath $d
+          $env:OST_FIXTURE = 'guard'
+          ' ' | .\Sign-OST.cmd
+          if (!$LASTEXITCODE) { throw 'Expected an unsupported path error' }
+          Set-Location -LiteralPath $env:GITHUB_WORKSPACE
+          Remove-Item -LiteralPath $d -Recurse -Force
           New-Item -ItemType Directory $d | Out-Null
+          $dest = Join-Path $env:RUNNER_TEMP 'OST Sign'
+          Copy-Item kit $dest -Recurse -Force
+          Set-Location -LiteralPath $dest
           $file = Join-Path $d 'sample.jks'
           $other = Join-Path $d 'other.jks'
           foreach ($item in $file,$other) {
