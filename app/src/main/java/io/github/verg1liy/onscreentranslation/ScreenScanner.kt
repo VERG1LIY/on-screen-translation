@@ -55,7 +55,7 @@ internal class ScreenScanner(private val ctx: Context, private val projection: M
     }
     private fun params(w: Int, h: Int) = WindowManager.LayoutParams(w, h,
         WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_SECURE,
+        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
         PixelFormat.TRANSLUCENT).apply { gravity = Gravity.TOP or Gravity.START }
     private val pos = params(size, size)
 
@@ -160,7 +160,7 @@ internal class ScreenScanner(private val ctx: Context, private val projection: M
         val view = Reading(ctx, frame)
         view.setOnClickListener { reset() }
         val lp = params(-1, -1)
-        lp.flags = lp.flags or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+        lp.flags = lp.flags or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_SECURE
         wm.addView(view, lp)
         result = view
         recognizer.process(InputImage.fromBitmap(frame, 0)).addOnSuccessListener { data ->

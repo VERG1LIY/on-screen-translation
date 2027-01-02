@@ -2,7 +2,7 @@ name: Android preview
 on:
   push:
     branches: [feature/ost-windows]
-    paths: ['app/**', 'scripts/screens_ost.py', '.github/workflows/ost-android.yml']
+    paths: ['app/**', 'scripts/screens_ost.py', 'scripts/verify_screen.py', '.github/workflows/ost-android.yml']
 permissions:
   contents: read
 jobs:
@@ -39,6 +39,7 @@ jobs:
           script: |
             adb install OST-Android-preview.apk
             python3 scripts/screens_ost.py
+            python3 scripts/verify_screen.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:
