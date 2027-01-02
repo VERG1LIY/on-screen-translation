@@ -2,7 +2,7 @@ name: Prepare local signing kit for OST 0.8.1
 on:
   push:
     branches: [main]
-    paths: ['.github/workflows/ost-sign-tools.yml', 'scripts/Sign-OST.ps1', 'scripts/Sign-OST.cmd', 'scripts/OfflineSign.java', 'scripts/Publish-OST.*']
+    paths: ['ANDROID-SIGNING.md', '.github/workflows/ost-sign-tools.yml', 'scripts/Sign-OST.ps1', 'scripts/Sign-OST.cmd', 'scripts/OfflineSign.java', 'scripts/Publish-OST.*']
   workflow_dispatch:
 permissions:
   contents: read
@@ -31,7 +31,7 @@ jobs:
           cp tools/usr/share/java/apksigner.jar kit/
           cp tools/usr/share/doc/apksigner/copyright kit/NOTICE.txt
           cp /usr/share/common-licenses/Apache-2.0 kit/LICENSE.txt
-          cp scripts/Sign-OST.* scripts/Publish-OST.* scripts/OfflineSign.java kit/
+          cp ANDROID-SIGNING.md scripts/Sign-OST.* scripts/Publish-OST.* scripts/OfflineSign.java kit/
       - name: Require successful Android checks on main
         env:
           GH_TOKEN: ${{ github.token }}
@@ -47,7 +47,7 @@ jobs:
           sha256sum kit/next-unsigned.apk | cut -d' ' -f1 > kit/unsigned.sha256
       - uses: actions/upload-artifact@v4
         with:
-          name: OST-Signing-Kit-0.8.1
+          name: OST-JKS-Kit-0.8.1
           path: kit/*
           retention-days: 90
   test:
@@ -56,7 +56,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: OST-Signing-Kit-0.8.1
+          name: OST-JKS-Kit-0.8.1
       - name: Test signing with an existing JKS and a separate key password
         shell: powershell
         run: |

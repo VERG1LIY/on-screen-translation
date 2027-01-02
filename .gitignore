@@ -6,15 +6,13 @@ local.properties
 **/build/
 *.iml
 *.apk
-*.jks
-*.keystore
 
 # Android signing material stays outside version control.
 *.[jJ][kK][sS]
-*.keystore
-*.p12
-*.pfx
-*.pkcs12
+*.[kK][eE][yY][sS][tT][oO][rR][eE]
+*.[pP]12
+*.[pP][fF][xX]
+*.[pP][kK][cC][sS]12
 *.pk8
 *.key
 key.properties
