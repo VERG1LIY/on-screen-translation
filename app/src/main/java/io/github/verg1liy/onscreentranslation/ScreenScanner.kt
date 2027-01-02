@@ -151,7 +151,13 @@ internal class ScreenScanner(private val ctx: Context, private val projection: M
         val plane = image.planes.first()
         val stride = plane.rowStride / plane.pixelStride
         val bitmap = Bitmap.createBitmap(stride, image.height, Bitmap.Config.ARGB_8888)
-        bitmap.copyPixelsFromBuffer(plane.buffer)
+        val buffer = plane.buffer
+        // Some devices omit the final scanline's trailing padding.
+        if (buffer.remaining() < bitmap.byteCount) {
+            val padded = java.nio.ByteBuffer.allocateDirect(bitmap.byteCount)
+            padded.put(buffer).rewind()
+            bitmap.copyPixelsFromBuffer(padded)
+        } else bitmap.copyPixelsFromBuffer(buffer)
         if (stride == image.width) return bitmap
         return Bitmap.createBitmap(bitmap, 0, 0, image.width, image.height).also { bitmap.recycle() }
     }
@@ -254,6 +260,7 @@ private class Reading(ctx: Context, private val frame: Bitmap) : View(ctx) {
         textSize = ctx.dp(13).toFloat()
         textAlign = Paint.Align.CENTER
     }
+    private var drawn = false
     private var hint = "Распознавание…"
     init { contentDescription = "Перевод экрана · коснитесь для закрытия" }
     fun status(value: String) {
@@ -304,6 +311,9 @@ private class Reading(ctx: Context, private val frame: Bitmap) : View(ctx) {
             val h = context.dp(18).toFloat()
             canvas.drawRoundRect(x-r, y-h, x+r, y+h, h, h, base)
             canvas.drawText(hint, x, y-(info.ascent()+info.descent())/2, info)
+        } else if (!drawn) {
+            drawn = true
+            android.util.Log.i("OST.Screen", "Overlay drawn")
         }
     }
 }

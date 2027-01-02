@@ -96,17 +96,31 @@ def run():
     wait('^Перевести экран$')
     wait('^Включить$')
     wait('^(Start now|Start recording|Share screen|Start sharing|Share|button1)$')
-    wait('^Сканировать экран$',False)
+    wait('Кнопка «Ая» активна',False)
     shell('am','start','-W','-a','android.settings.SETTINGS')
     time.sleep(2)
     screenshot('bubble')
+    # UiAutomator's default tree omits non-focusable application overlays.
+    # This disposable Pixel 6 is 1080 x 2400 at 300dpi. Tap the actual bubble.
+    def events():
+        return shell('logcat','-d','-s','OST.Screen:I','*:S').count(b'Overlay drawn')
     for _ in range(2):
         before = len(requests)
-        wait('^Сканировать экран$')
-        wait('^Перевод экрана · Готово', False, 8)
+        old = events()
+        shell('input','tap','1000','970')
+        for attempt in range(45):
+            time.sleep(1)
+            if events() > old:
+                break
+        else:
+            raise RuntimeError("Timed out waiting for translated overlay")
         assert len(requests)>before and any(re.search('[a-z]{3}', s, re.I) for s in requests[before:])
         shell('input','tap','520','850')
-    wait('^Сканировать экран$',False)
+        time.sleep(1)
+    shell('input','swipe','1000','970','1000','970','1200')
+    time.sleep(1)
+    shell('am','start','-W','-n', APP+'/io.github.verg1liy.onscreentranslation.MainActivity')
+    wait('^Перевести экран$', False)
     print('OCR: two independent successful one-shot captures',flush=True)
 
 
