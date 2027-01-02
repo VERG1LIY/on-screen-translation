@@ -1,12 +1,12 @@
-name: Android preview
+name: Android update checks
 on:
   push:
-    branches: [feature/ost-windows]
-    paths: ['app/**', 'scripts/screens_ost.py', 'scripts/verify_screen.py', '.github/workflows/ost-android.yml']
+    branches: [main]
+    paths: ['app/**', 'scripts/screens_ost.py', 'scripts/verify_screen.py', 'scripts/verify_upgrade.py', '.github/workflows/ost-android.yml']
 permissions:
   contents: read
 jobs:
-  preview:
+  android:
     runs-on: ubuntu-latest
     timeout-minutes: 18
     steps:
@@ -22,14 +22,27 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35-ext15" "build-tools;35.0.0" > /dev/null
-      - run: bash gradlew --stacktrace -PostPreview :app:verifySpeechWindows :app:assembleRelease :app:lintRelease
-      - run: |
-          cp app/build/outputs/apk/release/app-release.apk OST-Android-preview.apk
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify OST-Android-preview.apk
-      - uses: actions/upload-artifact@v4
-        with:
-          name: OST-Android-preview
-          path: OST-Android-preview.apk
+      - name: Build unsigned application and run update tests
+        run: |
+          bash gradlew --stacktrace -PostUpgradeFixture :app:assembleRelease
+          cp app/build/outputs/apk/release/app-release-unsigned.apk before-unsigned.apk
+          bash gradlew --stacktrace :app:verifySpeechWindows :app:testReleaseUnitTest :app:assembleRelease :app:lintRelease
+          cp app/build/outputs/apk/release/app-release-unsigned.apk next-unsigned.apk
+      - name: Sign disposable emulator fixtures only
+        run: |
+          set -euo pipefail
+          sdk="$ANDROID_HOME/build-tools/35.0.0"
+          for id in first other; do
+            keytool -genkeypair -keystore "$RUNNER_TEMP/$id.p12" -alias test -storepass testonly -keyalg RSA -dname CN=Disposable
+          done
+          for name in before next wrong; do
+            id=first
+            src=next
+            if [[ "$name" == before ]]; then src=before; fi
+            if [[ "$name" == wrong ]]; then id=other; fi
+            "$sdk/apksigner" sign --ks "$RUNNER_TEMP/$id.p12" --ks-pass pass:testonly --out "$name.apk" "$src-unsigned.apk"
+            "$sdk/apksigner" verify "$name.apk"
+          done
       - uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35
@@ -37,7 +50,8 @@ jobs:
           profile: pixel_6
           disable-animations: false
           script: |
-            adb install OST-Android-preview.apk
+            adb install before.apk
+            python3 scripts/verify_upgrade.py
             python3 scripts/screens_ost.py
             python3 scripts/verify_screen.py
       - uses: actions/upload-artifact@v4

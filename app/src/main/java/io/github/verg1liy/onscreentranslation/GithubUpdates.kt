@@ -13,7 +13,7 @@ import java.net.URL
 import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicReference
 
-internal data class UpdateAsset(val tag: String, val id: Long, val size: Long, val sha256: String?)
+internal data class UpdateAsset(val tag: String, val id: Long, val size: Long, val sha256: String)
 internal class UpdateException(message: String) : IOException(message)
 
 internal class GithubUpdates(private val context: Context) {
@@ -25,52 +25,31 @@ internal class GithubUpdates(private val context: Context) {
         context.packageName, PackageManager.GET_SIGNING_CERTIFICATES
     )
 
-    fun check(token: String): UpdateAsset? {
-        val own = Revision.parse(installed.versionName.orEmpty())
-            ?: throw UpdateException("Не удалось определить установленную версию.")
-        var candidate: Pair<Revision, UpdateAsset>? = null
+    fun check(): UpdateAsset? {
+        val own = installed.versionName.orEmpty()
+        if (Revision.parse(own) == null) throw UpdateException("Не удалось определить установленную версию.")
         for (page in 1..3) {
-            val response = readReleases(token, page)
-            val newest = (0 until response.length()).mapNotNull { index ->
-                val release = response.optJSONObject(index) ?: return@mapNotNull null
-                val tag = release.optString("tag_name")
-                val version = Revision.parse(tag) ?: return@mapNotNull null
-                if (release.optBoolean("draft") || version.base <= own.base) return@mapNotNull null
-
-                val assets = release.optJSONArray("assets") ?: return@mapNotNull null
-                val apk = (0 until assets.length()).mapNotNull { assets.optJSONObject(it) }
-                    .firstOrNull {
-                        val name = it.optString("name")
-                        name == "on-screen-translation-${version.base}-debug.apk" ||
-                            name == "on-screen-translation-${version.base}.apk" || name == "app-debug.apk"
-                    } ?: return@mapNotNull null
-                val id = apk.optLong("id")
-                val size = apk.optLong("size")
-                if (id <= 0 || size !in 1..MAX_APK_BYTES || apk.optString("state", "uploaded") != "uploaded") return@mapNotNull null
-                val digest = apk.optString("digest")
-                val sha256 = digest.takeIf { DIGEST.matches(it) }?.substringAfter(':')
-                version to UpdateAsset(tag, id, size, sha256)
-            }.maxByOrNull { it.first }
-            val current = candidate
-            if (newest != null && (current == null || newest.first > current.first)) candidate = newest
+            val response = readReleases(page)
+            val found = selectUpdate(response, own, context.packageName)
+            if (found != null) return found
             if (response.length() < RELEASES_PER_PAGE) break
         }
-        return candidate?.second
+        return null
     }
 
-    private fun readReleases(token: String, page: Int): JSONArray =
-        withConnection(URL("$API/releases?per_page=$RELEASES_PER_PAGE&page=$page"), JSON, token) { conn ->
+    private fun readReleases(page: Int): JSONArray =
+        withConnection(URL("$API/releases?per_page=$RELEASES_PER_PAGE&page=$page"), JSON) { conn ->
             checkStatus(conn.responseCode)
             JSONArray(conn.inputStream.use { it.readBounded(MAX_RELEASE_BYTES) }.toString(Charsets.UTF_8))
         }
 
-    fun download(token: String, asset: UpdateAsset, progress: (Int) -> Unit): File {
+    fun download(asset: UpdateAsset, progress: (Int) -> Unit): File {
         val directory = apkFile(context).parentFile ?: error("Missing update directory")
         if (!directory.exists() && !directory.mkdirs()) throw UpdateException("Не удалось создать папку загрузки.")
         val partial = File.createTempFile("pending-", ".apk", directory)
         val digest = MessageDigest.getInstance("SHA-256")
         try {
-            fetchAsset(asset.id, token) { input ->
+            fetchAsset(asset.id) { input ->
                 partial.outputStream().use { output ->
                     val buffer = ByteArray(32 * 1024)
                     var total = 0L
@@ -89,7 +68,7 @@ internal class GithubUpdates(private val context: Context) {
                     if (total != asset.size) throw UpdateException("APK загрузился не полностью. Попробуйте ещё раз.")
                 }
             }
-            if (asset.sha256 != null && !digest.digest().toHex().equals(asset.sha256, ignoreCase = true)) {
+            if (!digest.digest().toHex().equals(asset.sha256, ignoreCase = true)) {
                 throw UpdateException("Контрольная сумма APK не совпала с GitHub.")
             }
             verify(partial)
@@ -118,18 +97,17 @@ internal class GithubUpdates(private val context: Context) {
         }
     }
 
-    private fun fetchAsset(id: Long, token: String, consume: (InputStream) -> Unit) {
+    private fun fetchAsset(id: Long, consume: (InputStream) -> Unit) {
         var url = URL("$API/releases/assets/$id")
-        var credential = token
         repeat(5) {
-            val target = withConnection(url, "application/octet-stream", credential) { conn ->
+            val target = withConnection(url, "application/octet-stream") { conn ->
                 val status = conn.responseCode
                 if (status in REDIRECTS) {
                     conn.getHeaderField("Location") ?: throw UpdateException("GitHub не указал адрес файла.")
                 } else {
                     checkStatus(status)
                     if (conn.contentType.orEmpty().contains("json", ignoreCase = true)) {
-                        throw UpdateException("GitHub не выдал APK. Проверьте доступ токена к релизу.")
+                        throw UpdateException("GitHub не выдал APK. Повторите загрузку позже.")
                     }
                     conn.inputStream.use(consume)
                     null
@@ -140,14 +118,12 @@ internal class GithubUpdates(private val context: Context) {
                 redirect.userInfo != null || redirect.port !in listOf(-1, 443)) {
                 throw UpdateException("GitHub указал неподдерживаемый адрес загрузки.")
             }
-            // The token is sent only to api.github.com, never to the signed CDN URL.
             url = redirect
-            credential = ""
         }
         throw UpdateException("Слишком много перенаправлений при загрузке APK.")
     }
 
-    private fun <T> withConnection(url: URL, accept: String, token: String, action: (HttpURLConnection) -> T): T {
+    private fun <T> withConnection(url: URL, accept: String, action: (HttpURLConnection) -> T): T {
         if (closed) throw IOException("Update screen closed")
         val conn = url.openConnection() as HttpURLConnection
         conn.instanceFollowRedirects = false
@@ -158,7 +134,6 @@ internal class GithubUpdates(private val context: Context) {
         conn.setRequestProperty("User-Agent", "OnScreenTranslation-Android")
         if (url.host == "api.github.com") {
             conn.setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
-            if (token.isNotEmpty()) conn.setRequestProperty("Authorization", "Bearer $token")
         }
         active.set(conn)
         try {
@@ -178,10 +153,8 @@ internal class GithubUpdates(private val context: Context) {
     private fun checkStatus(code: Int) {
         when (code) {
             200 -> return
-            401, 403, 404 -> throw UpdateException(
-                "GitHub не открыл репозиторий. Проверьте срок действия токена и доступ Contents: Read-only."
-            )
-            429 -> throw UpdateException("GitHub ограничил частоту запросов. Попробуйте позднее.")
+            401, 404 -> throw UpdateException("Релиз или файл недоступен на GitHub.")
+            403, 429 -> throw UpdateException("GitHub ограничил доступ. Попробуйте позднее.")
             else -> throw UpdateException("GitHub вернул HTTP $code. Попробуйте позднее.")
         }
     }
@@ -211,7 +184,7 @@ internal class GithubUpdates(private val context: Context) {
             private val pattern = Regex("v?([0-9]+)\\.([0-9]+)\\.([0-9]+)(?:-debug\\.([0-9]+))?")
 
             fun parse(value: String): Revision? {
-                val parts = pattern.matchEntire(value)?.groupValues ?: return null
+                val parts = pattern.matchEntire(value.removeSuffix("-preview"))?.groupValues ?: return null
                 val major = parts[1].toIntOrNull() ?: return null
                 val minor = parts[2].toIntOrNull() ?: return null
                 val patch = parts[3].toIntOrNull() ?: return null
@@ -233,6 +206,33 @@ internal class GithubUpdates(private val context: Context) {
             "github-releases.githubusercontent.com",
         )
         private val DIGEST = Regex("sha256:[a-fA-F0-9]{64}")
+
+        internal fun selectUpdate(releases: JSONArray, installedName: String, applicationId: String): UpdateAsset? {
+            val own = Revision.parse(installedName) ?: return null
+            return (0 until releases.length()).mapNotNull { i ->
+                val release = releases.optJSONObject(i) ?: return@mapNotNull null
+                if (release.optBoolean("draft") || release.optBoolean("prerelease")) return@mapNotNull null
+                val tag = release.optString("tag_name")
+                val version = Revision.parse(tag) ?: return@mapNotNull null
+                if (version.base <= own.base) return@mapNotNull null
+                val names = when (applicationId) {
+                    "io.github.verg1liy.onscreentranslation.preview" -> setOf("OST-Android-preview.apk")
+                    "io.github.verg1liy.onscreentranslation.ost" -> setOf("OST-Android.apk")
+                    "io.github.verg1liy.onscreentranslation" -> setOf(
+                        "on-screen-translation-${version.base}.apk", "on-screen-translation-${version.base}-debug.apk", "app-debug.apk")
+                    else -> return@mapNotNull null
+                }
+                val assets = release.optJSONArray("assets") ?: return@mapNotNull null
+                val apk = (0 until assets.length()).mapNotNull { assets.optJSONObject(it) }
+                    .firstOrNull { it.optString("name") in names && it.optString("state") == "uploaded" }
+                    ?: return@mapNotNull null
+                val id = apk.optLong("id")
+                val size = apk.optLong("size")
+                val digest = apk.optString("digest")
+                if (id <= 0 || size !in 1..MAX_APK_BYTES || !DIGEST.matches(digest)) return@mapNotNull null
+                version to UpdateAsset(tag, id, size, digest.substringAfter(':'))
+            }.maxByOrNull { it.first }?.second
+        }
 
         fun apkFile(context: Context) = File(context.cacheDir, "github-release/on-screen-translation.apk")
     }

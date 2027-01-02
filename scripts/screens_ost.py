@@ -5,7 +5,7 @@ import subprocess as sp
 import time
 from xml.etree import ElementTree
 
-package = "io.github.verg1liy.onscreentranslation.preview"
+package = "io.github.verg1liy.onscreentranslation.ost"
 
 
 def adb(*args):

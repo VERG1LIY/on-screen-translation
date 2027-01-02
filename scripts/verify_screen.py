@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 from xml.etree import ElementTree
 
-APP = 'io.github.verg1liy.onscreentranslation.preview'
+APP = 'io.github.verg1liy.onscreentranslation.ost'
 requests = []
 
 

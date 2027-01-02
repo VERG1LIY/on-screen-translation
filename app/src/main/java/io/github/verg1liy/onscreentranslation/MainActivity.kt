@@ -33,6 +33,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Thread { removeLegacyUpdateToken(applicationContext) }.start()
         translateCapture = savedInstanceState?.getBoolean(CaptureService.TRANSLATE) ?: false
 
         val ui = AppUi(this)

@@ -9,25 +9,20 @@ android {
     compileSdkExtension = 15
 
     defaultConfig {
-        applicationId = "io.github.verg1liy.onscreentranslation"
+        // A permanent release ID. Old Preview builds remain usable in parallel.
+        applicationId = "io.github.verg1liy.onscreentranslation.ost"
         minSdk = 29
         targetSdk = 34
-        manifestPlaceholders["ostAppName"] = "Перевод поверх видео"
-        versionCode = 13
-        versionName = "0.8.1"
-        if (providers.gradleProperty("ostPreview").isPresent) {
-            applicationId = "io.github.verg1liy.onscreentranslation.preview"
-            versionName = "0.8.1-preview"
-            manifestPlaceholders["ostAppName"] = "OST Preview"
+        manifestPlaceholders["ostAppName"] = "OST"
+        versionCode = 14
+        versionName = "0.8.2"
+        if (providers.gradleProperty("ostUpgradeFixture").isPresent) {
+            versionCode = 13
+            versionName = "0.8.1"
         }
     }
 
-    if (providers.gradleProperty("ostPreview").isPresent) {
-        buildTypes.getByName("release") {
-            // Standalone test package. Never sign the installed production ID with this key.
-            signingConfig = signingConfigs.getByName("debug")
-        }
-    }
+    buildTypes.getByName("debug") { applicationIdSuffix = ".debug" }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -36,6 +31,8 @@ android {
 }
 
 dependencies {
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
     implementation("com.google.zxing:core:3.5.3")
     implementation("com.google.mlkit:text-recognition:16.0.1")
