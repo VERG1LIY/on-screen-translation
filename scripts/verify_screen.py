@@ -1,5 +1,7 @@
 """Disposable AVD only: use a local translation fixture; no real user data."""
 import json
+import os
+import tempfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import re
 import subprocess as sp
@@ -76,7 +78,57 @@ def hide_keyboard():
         shell('input','keyevent','BACK')
 
 
+def install_sample():
+    # Android Settings hides third-party overlays. Use a separate ordinary app
+    # with known English text, no permissions, and no dependency on the network.
+    sdk = Path(os.environ["ANDROID_HOME"])
+    tools = sdk / "build-tools/35.0.0"
+    android = sdk / "platforms/android-35/android.jar"
+    if not android.exists():
+        android = sdk / "platforms/android-35-ext15/android.jar"
+    with tempfile.TemporaryDirectory() as work:
+        root = Path(work)
+        def run(*cmd):
+            sp.run(cmd, cwd=work, check=True)
+        (root / "AndroidManifest.xml").write_text("""
+        <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="test.ost.page">
+            <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="34"/>
+            <application android:theme="@android:style/Theme.Material.Light.NoActionBar">
+                <activity android:name=".Page" android:exported="true"/>
+            </application>
+        </manifest>""")
+        (root / "Page.java").write_text("""
+        package test.ost.page;
+        import android.widget.*;
+        public class Page extends android.app.Activity {
+            @Override public void onCreate(android.os.Bundle state) {
+                super.onCreate(state);
+                LinearLayout page = new LinearLayout(this);
+                page.setOrientation(LinearLayout.VERTICAL);
+                page.setPadding(68, 220, 68, 80);
+                for (String line : new String[]{"More new products","Explore our phones","Learn more"}) {
+                    TextView text = new TextView(this);
+                    text.setText(line);
+                    text.setTextSize(30);
+                    text.setTextColor(0xff172236);
+                    text.setPadding(10,45,10,90);
+                    page.addView(text);
+                }
+                setContentView(page);
+            }
+        }""")
+        run("javac","--release","11","-classpath",android,"Page.java")
+        run(tools/"d8","--min-api","29","--lib",android,"Page.class")
+        run(tools/"aapt2","link","-I",android,"--manifest","AndroidManifest.xml","-o","page.apk")
+        run("zip","-q","page.apk","classes.dex")
+        run("keytool","-genkeypair","-keystore","sample.p12","-alias","sample","-keyalg","RSA",
+            "-storepass","temporary","-dname","CN=AVD")
+        run(tools/"apksigner","sign","--ks","sample.p12","--ks-pass","pass:temporary","page.apk")
+        run("adb","install","page.apk")
+
+
 def run():
+    install_sample()
     shell('am', 'force-stop', APP)
     shell('wm','density','300')
     shell('appops','set',APP,'SYSTEM_ALERT_WINDOW','allow')
@@ -97,7 +149,8 @@ def run():
     wait('^Включить$')
     wait('^(Start now|Start recording|Share screen|Start sharing|Share|button1)$')
     wait('Кнопка «Ая» активна',False)
-    shell('am','start','-W','-a','android.settings.SETTINGS')
+    shell('am','start','-W','-n','test.ost.page/.Page')
+    wait('More new products',False)
     time.sleep(2)
     screenshot('bubble')
     # UiAutomator's default tree omits non-focusable application overlays.
@@ -114,7 +167,7 @@ def run():
                 break
         else:
             raise RuntimeError("Timed out waiting for translated overlay")
-        assert len(requests)>before and any(re.search('[a-z]{3}', s, re.I) for s in requests[before:])
+        assert len(requests)>before and any('products' in s.lower() for s in requests[before:])
         shell('input','tap','520','850')
         time.sleep(1)
     shell('input','swipe','1000','970','1000','970','1200')
@@ -130,7 +183,7 @@ with ThreadingHTTPServer(('127.0.0.1',18088), Fixture) as server:
         run()
     except Exception:
         screenshot('failure')
-        print(shell('logcat','-d','-t','400','AndroidRuntime:E','OnScreenTranslation:W','*:S').decode(errors='replace'))
+        print(shell('logcat','-d','-t','400','AndroidRuntime:E','OnScreenTranslation:W','OST.Screen:I','TextRecognizer:W','MediaProjection:W','*:S').decode(errors='replace'))
         raise
     finally:
         shell('am','force-stop',APP)
