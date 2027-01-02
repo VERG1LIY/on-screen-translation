@@ -15,10 +15,10 @@ android {
         targetSdk = 34
         manifestPlaceholders["ostAppName"] = "OST"
         versionCode = 14
-        versionName = "0.8.2"
+        versionName = "0.8.1"
         if (providers.gradleProperty("ostUpgradeFixture").isPresent) {
             versionCode = 13
-            versionName = "0.8.1"
+            versionName = "0.8.0"
         }
     }
 

@@ -1,5 +1,6 @@
 name: Android update checks
 on:
+  workflow_dispatch:
   push:
     branches: [main]
     paths: ['app/**', 'scripts/screens_ost.py', 'scripts/verify_screen.py', 'scripts/verify_upgrade.py', '.github/workflows/ost-android.yml']
@@ -28,6 +29,12 @@ jobs:
           cp app/build/outputs/apk/release/app-release-unsigned.apk before-unsigned.apk
           bash gradlew --stacktrace :app:verifySpeechWindows :app:testReleaseUnitTest :app:assembleRelease :app:lintRelease
           cp app/build/outputs/apk/release/app-release-unsigned.apk next-unsigned.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-android
+          path: next-unsigned.apk
+          retention-days: 90
+          if-no-files-found: error
       - name: Sign disposable emulator fixtures only
         run: |
           set -euo pipefail

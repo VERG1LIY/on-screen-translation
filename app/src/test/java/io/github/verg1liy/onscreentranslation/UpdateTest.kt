@@ -20,6 +20,12 @@ class UpdateTest {
         assertNull(GithubUpdates.selectUpdate(releases,"0.8.1-preview","$id.preview"))
     }
 
+    @Test fun correctedAndroidRelease() {
+        val releases = JSONArray().put(release("v0.8.1-android.1","OST-Android.apk"))
+        assertEquals("v0.8.1-android.1", GithubUpdates.selectUpdate(releases,"0.8.0","$id.ost")?.tag)
+        assertNull(GithubUpdates.selectUpdate(releases,"0.8.1","$id.ost"))
+    }
+
     @Test fun stableOnly() {
         val name = "OST-Android.apk"
         val releases = JSONArray().put(release("v1.0.0",name).put("draft",true))

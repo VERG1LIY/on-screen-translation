@@ -181,7 +181,7 @@ internal class GithubUpdates(private val context: Context) {
         override fun compareTo(other: Revision): Int = compareValuesBy(this, other, { it.base }, { it.build })
 
         companion object {
-            private val pattern = Regex("v?([0-9]+)\\.([0-9]+)\\.([0-9]+)(?:-debug\\.([0-9]+))?")
+            private val pattern = Regex("v?([0-9]+)\\.([0-9]+)\\.([0-9]+)(?:-(?:debug|android)\\.([0-9]+))?")
 
             fun parse(value: String): Revision? {
                 val parts = pattern.matchEntire(value.removeSuffix("-preview"))?.groupValues ?: return null

@@ -46,7 +46,7 @@ def install_check():
     time.sleep(4)
     labels = [n.get('text','') for n in screen()]
     print('Update UI',labels)
-    assert any('Установлена версия 0.8.2' in v for v in labels)
+    assert any('Установлена версия 0.8.1' in v for v in labels)
     assert not any('токен' in v.lower() for v in labels)
 
 
