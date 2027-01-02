@@ -1,0 +1,60 @@
+name: Publish signed OST Android
+on:
+  workflow_dispatch:
+    inputs:
+      apk_sha256:
+        description: SHA-256 printed by the local signing tool
+        required: true
+        type: string
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main' && github.repository == 'VERG1LIY/on-screen-translation'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: v0.8.1-android.1
+      SOURCE: c3d9b3c5dfa93da45ba421c08dafc690fd04a854
+      BUILD: '53282913930'
+      APK_HASH: ${{ inputs.apk_sha256 }}
+      CERT: ${{ secrets.OST_CERT_SHA256 }}
+    steps:
+      - name: Require tested revision, exact uploaded bytes, package, version and pinned signer
+        run: |
+          set -euo pipefail
+          [[ "$CERT" =~ ^[a-f0-9]{64}$ && "$APK_HASH" =~ ^[a-f0-9]{64}$ ]]
+          gh api "repos/$GH_REPO/actions/runs/$BUILD" | jq -e --arg sha "$SOURCE" '.conclusion=="success" and .head_branch=="main" and .head_sha==$sha'
+          gh release view "$TAG" --json isDraft,targetCommitish,databaseId > draft.json
+          jq -e --arg sha "$SOURCE" '.isDraft and .targetCommitish==$sha' draft.json
+          gh release download "$TAG" -p OST-Android.apk -p OST.exe
+          echo "$APK_HASH  OST-Android.apk" | sha256sum -c -
+          echo "f29a856c08c7aed924b0f9791cb0efcfce8103e1ba0d4424b18da38aa708c4b8  OST.exe" | sha256sum -c -
+          sdk=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
+          "$sdk" verify --print-certs OST-Android.apk > certificates
+          test "$(grep -c 'certificate SHA-256 digest:' certificates)" = 1
+          grep -Fxq "Signer #1 certificate SHA-256 digest: $CERT" certificates
+          "${sdk%/*}/aapt" dump badging OST-Android.apk > info
+          grep -Fq "package: name='io.github.verg1liy.onscreentranslation.ost' versionCode='14' versionName='0.8.1'" info
+          gh run download "$BUILD" -n unsigned-android
+          python3 - <<'PY'
+          import hashlib, zipfile
+          def contents(path):
+              with zipfile.ZipFile(path) as apk:
+                  assert len(apk.namelist()) == len(set(apk.namelist()))
+                  return {name: hashlib.sha256(apk.read(name)).digest() for name in apk.namelist()}
+          assert contents('next-unsigned.apk') == contents('OST-Android.apk'), 'Unexpected payload changes'
+          PY
+          sha256sum OST-Android.apk OST.exe > SHA256SUMS.txt
+          gh release upload "$TAG" SHA256SUMS.txt --clobber
+          gh api "repos/$GH_REPO/releases/$(jq -r .databaseId draft.json)" > final.json
+          jq -e '.draft and (.assets | length)==3' final.json
+          for f in OST.exe OST-Android.apk SHA256SUMS.txt; do
+            h="sha256:$(sha256sum "$f" | cut -d' ' -f1)"
+            jq -e --arg f "$f" --arg h "$h" 'any(.assets[]; .name==$f and .digest==$h and .state=="uploaded")' final.json
+          done
+          gh release edit "$TAG" --draft=false --latest
+          gh release view "$TAG" --json url,isDraft

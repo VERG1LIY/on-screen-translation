@@ -1,21 +1,91 @@
-name: Prepare offline Android signing tools
+name: Prepare local signing kit for OST 0.8.1
 on:
   push:
     branches: [main]
-    paths: ['.github/workflows/ost-sign-tools.yml']
+    paths: ['.github/workflows/ost-sign-tools.yml', 'scripts/Sign-OST.ps1', 'scripts/Sign-OST.cmd']
   workflow_dispatch:
-permissions: {}
+permissions:
+  contents: read
+  actions: read
+env:
+  BUILD: '53282913930'
+  SOURCE: c3d9b3c5dfa93da45ba421c08dafc690fd04a854
+  TAG: v0.8.1-android.1
+  GH_REPO: ${{ github.repository }}
 jobs:
-  packages:
+  kit:
+    if: github.ref == 'refs/heads/main' && github.repository == 'VERG1LIY/on-screen-translation'
     runs-on: ubuntu-24.04
+    timeout-minutes: 18
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Fetch distribution packages verified by apt
         run: |
           sudo apt-get update -qq
-          apt-get download apksigner libapksig-java
-          sha256sum *.deb
+          apt-get download apksigner
+          echo '37a04ceb8c80b6956dd702b99d3a6b7cae1c0e8085d1334adc77b8f92a3117e6  apksigner_31.0.2-1ubuntu1_all.deb' | sha256sum -c -
+          dpkg-deb -x apksigner_*.deb tools
+          mkdir kit
+          cp tools/usr/share/java/apksigner.jar kit/
+          cp tools/usr/share/doc/apksigner/copyright kit/NOTICE.txt
+          cp /usr/share/common-licenses/Apache-2.0 kit/LICENSE.txt
+          cp scripts/Sign-OST.* kit/
+      - name: Require successful Android checks on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for i in {1..65}; do
+            gh api "repos/$GH_REPO/actions/runs/$BUILD" > run.json
+            if jq -e '.status=="completed"' run.json; then break; fi
+            sleep 10
+          done
+          jq -e --arg sha "$SOURCE" '.conclusion=="success" and .head_branch=="main" and .head_sha==$sha' run.json
+          gh run download "$BUILD" -n unsigned-android -D kit
+          sha256sum kit/next-unsigned.apk | cut -d' ' -f1 > kit/unsigned.sha256
       - uses: actions/upload-artifact@v4
         with:
-          name: signing-tools
-          path: '*.deb'
-          retention-days: 1
+          name: OST-Signing-Kit-0.8.1
+          path: kit/*
+          retention-days: 90
+  test:
+    needs: kit
+    runs-on: windows-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: OST-Signing-Kit-0.8.1
+      - name: Check Windows signing and repeat with the same disposable CI key
+        shell: powershell
+        run: |
+          .\Sign-OST.ps1 -TestOnly
+          .\Sign-OST.ps1 -TestOnly
+          python -c "import zipfile; a,b=map(zipfile.ZipFile,['next-unsigned.apk','OST-Android.apk']); assert sorted(a.namelist())==sorted(b.namelist()) and all(a.read(n)==b.read(n) for n in a.namelist())"
+  draft:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Prepare the draft without publishing unsigned or test files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release download v0.8.1 -p OST.exe
+          echo "f29a856c08c7aed924b0f9791cb0efcfce8103e1ba0d4424b18da38aa708c4b8  OST.exe" | sha256sum -c -
+          cat > notes.md <<'NOTES'
+          ## Установка OST для Android
+          Скачайте **OST-Android.apk**. Это первый выпуск со стабильным идентификатором и постоянной подписью. Он устанавливается рядом с прежними версиями. Для работы по Wi-Fi привяжите ПК заново. Параметры из Preview автоматически не переносятся.
+
+          ## Обновления
+          Откройте «Обновления». OST проверит публичные выпуски GitHub и сама скачает новую версию. Вводить токен не нужно. После проверки файла подтвердите установку в Android.
+
+          Для Windows приложена проверенная версия OST.exe из v0.8.1 без изменений. Контрольные суммы обоих файлов находятся в SHA256SUMS.txt.
+          NOTES
+          if ! gh release view "$TAG" --json isDraft > /dev/null 2>&1; then
+            gh release create "$TAG" --target "$SOURCE" --draft --title "OST 0.8.1 · Постоянная подпись и обновления Android" --notes-file notes.md OST.exe
+          fi
+          gh release view "$TAG" --json isDraft,url,targetCommitish
