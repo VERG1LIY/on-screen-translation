@@ -137,6 +137,12 @@ def verify(app, folder):
         until(lambda: session.ready and session.child and session.child.is_alive())
         assert not session.gate.active and session.engine is None
         screen("voice")
+        # A synthetic code, unrelated to any real installation.
+        app.show_invite("OST3:192.168.1.8:" + "0"*64 + ":" + "a"*32)
+        app.root.update()
+        assert app.invite_window.winfo_ismapped()
+        app.dismiss_invite()
+        note("QR dialog rendered and dismissed")
         verify_lamps("on", "on")
         child, pid = session.child.pid, session.translator_pid
         app.lamps["speech"].invoke()

@@ -3,3 +3,4 @@ rapidocr-onnxruntime==1.4.4
 cryptography>=46.0.5,<47
 PyAudioWPatch==0.2.12.9; sys_platform == "win32"
 pystray==0.19.5; sys_platform == "win32"
+qrcode==8.2

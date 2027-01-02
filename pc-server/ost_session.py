@@ -192,7 +192,7 @@ class Session:
                 break
             if self.stopping:
                 continue
-            if kind == "screen":
+            if kind in ("screen", "paired", "code"):
                 self.notify(kind, data)
             elif kind == "models":
                 self.voice_state(data)

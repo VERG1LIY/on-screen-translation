@@ -10,7 +10,7 @@ import tkinter as tk
 from tkinter import filedialog
 
 import customtkinter as ui
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageTk
 from logo import brand_image
 from ost_session import Session
 from ost_region import Region
@@ -93,7 +93,8 @@ class Interface:
         self.events = queue.SimpleQueue()
         self.state = tk.StringVar(value="Подготовка…")
         self.result = tk.StringVar()
-        self.code = tk.StringVar()
+        self.invite_window = None
+        self.invite_timer = None
         self.model = tk.StringVar(value=self.cfg.translation)
         self.speech = tk.StringVar(value=self.cfg.speech)
         self.sound = tk.BooleanVar(value=self.cfg.sound)
@@ -134,7 +135,7 @@ class Interface:
         button(side, "Выход", self.exit, width=159).pack(side="bottom", padx=14, pady=(6, 12))
         self.tray_button = button(side, "В трей", self.hide, width=159, state="disabled")
         self.tray_button.pack(side="bottom")
-        label(side, "Windows   /   0.8.0", DIM, 12).pack(side="bottom", pady=8)
+        label(side, "Windows   /   0.8.1", DIM, 12).pack(side="bottom", pady=8)
         main = panel(root)
         main.pack(fill="both", expand=True, padx=20, pady=(12, 14))
         self.heading = label(main, "", size=33, bold=True)
@@ -235,15 +236,10 @@ class Interface:
                               True, state="disabled")
         self.overlay.pack(fill="x", padx=25, pady=(6, 14))
         label(page, "Подключение Android", size=17, bold=True).pack(fill="x", padx=25)
-        label(page, "Укажите IPv4 в настройках для перевода по Wi-Fi.", DIM,
-              wraplength=445).pack(fill="x", padx=25, pady=(2, 6))
-        row = panel(page)
-        row.pack(fill="x", padx=25, pady=8)
-        self.copy = button(row, "Копировать", self.copy_code, width=120, state="disabled")
-        self.copy.pack(side="right", padx=(9, 0))
-        field = entry(row, self.code)
-        field.configure(state="readonly")
-        field.pack(fill="x", expand=True, side="left")
+        label(page, "Задайте IPv4 в настройках. На телефоне откройте «Модели» → «ПК по Wi-Fi».", DIM,
+              wraplength=420).pack(fill="x", padx=25, pady=(2, 6))
+        self.copy = button(page, "Подключить телефон", self.invite, True, state="disabled")
+        self.copy.pack(fill="x", padx=25, pady=8)
 
     def make_settings(self, page):
         self.footer = footer = panel(page)
@@ -273,7 +269,10 @@ class Interface:
             ui.CTkOptionMenu(group, variable=variable, values=values, height=35, font=font(),
                              fg_color=FIELD, text_color=TEXT, button_color=LINE, button_hover_color=SOFT).pack(fill="x")
         label(form, "IPv4 для Android · пустое поле оставляет только ПК", DIM, 13).pack(fill="x", padx=9)
-        entry(form, self.ip).pack(fill="x", padx=8, pady=(0, 9))
+        ip_row = panel(form)
+        ip_row.pack(fill="x", padx=8, pady=(0, 9))
+        button(ip_row, "Найти IPv4", self.find_ip, width=114).pack(side="right", padx=(6, 0))
+        entry(ip_row, self.ip).pack(fill="x", expand=True)
         for title, var in (("Звуковой сигнал в чате CS2", self.sound),
                            ("Перепроверить SHA-256 при запуске субтитров", self.full)):
             ui.CTkCheckBox(form, text=title, variable=var, font=font(), fg_color=LIME,
@@ -390,11 +389,59 @@ class Interface:
         self.result.set("")
         self.session.submit(self.source.get())
 
-    def copy_code(self):
-        if self.code.get():
+    def find_ip(self):
+        from ost_network import preferred_ip
+        address = preferred_ip()
+        if address:
+            self.ip.set(address)
+            self.state.set("Проверьте IPv4 и нажмите «Сохранить и применить»")
+        else:
+            self.state.set("Не удалось определить IPv4. Введите его вручную.")
+
+    def invite(self):
+        if not self.session.cfg or (not self.session.cfg.ip.strip() or self.session.cfg.ip.strip().startswith("127.")):
+            self.select("settings")
+            self.state.set("Укажите домашний IPv4 и нажмите «Сохранить и применить»")
+            return
+        self.dismiss_invite()
+        self.session.command("invite")
+
+    def dismiss_invite(self):
+        if self.invite_timer:
+            self.root.after_cancel(self.invite_timer)
+            self.invite_timer = None
+        if self.invite_window:
+            self.invite_window.destroy()
+            self.invite_window = None
+            self.session.command("cancel_invite")
+
+    def show_invite(self, code):
+        import qrcode
+        win = self.invite_window = tk.Toplevel(self.root)
+        win.title("OST · Подключить телефон")
+        win.configure(background=PANEL)
+        win.transient(self.root)
+        win.resizable(False, False)
+        win.protocol("WM_DELETE_WINDOW", self.dismiss_invite)
+        win.bind("<Escape>", lambda _: self.dismiss_invite())
+        qr = qrcode.QRCode(box_size=6, border=4)
+        qr.add_data(code)
+        photo = ImageTk.PhotoImage(qr.make_image().convert("RGB"), master=win)
+        tk.Label(win, text="Сканируйте в OST на телефоне", font=("Segoe UI", 13, "bold"),
+                 bg=PANEL, fg=TEXT).pack(padx=18, pady=12)
+        picture = tk.Label(win, image=photo, borderwidth=0)
+        picture.image = photo
+        picture.pack(padx=16)
+        tk.Label(win, text="Одно подключение · 2 минуты · не делитесь кодом",
+                 bg=PANEL, fg=TEXT).pack(pady=10)
+        def copy_invite():
             self.root.clipboard_clear()
-            self.root.clipboard_append(self.code.get())
-            self.state.set("Код скопирован")
+            self.root.clipboard_append(code)
+            copy.configure(text="Скопировано")
+        copy = button(win, "Копировать код", copy_invite)
+        copy.pack(fill="x", padx=16, pady=(0, 14))
+        win.grab_set()
+        self.invite_timer = self.root.after(120000, self.dismiss_invite)
 
     def notify(self, kind, value):
         if kind == "screen":
@@ -411,12 +458,14 @@ class Interface:
             self.overlay.configure(state="disabled", text="Показать субтитры")
             self.power.configure(state="disabled" if kind in ("stopping", "releasing") else "normal", text="Запустить")
             self.device.configure(text="")
-            self.code.set("")
+            self.dismiss_invite()
             self.dot.configure(text_color=DIM)
             if kind == "error":
                 self.error = value
                 self.dot.configure(text_color=ERROR)
             if kind == "partial":
+                if self.session.lights["translation"] == "on":
+                    self.copy.configure(state="normal")
                 self.state.set("Субтитры на паузе")
                 self.device.configure(text="Для работы нужны обе модели. Нажмите «Запустить».")
             else:
@@ -432,6 +481,7 @@ class Interface:
             if self.session.gate.active:
                 self.send.configure(state="normal")
             else:
+                self.copy.configure(state="normal")
                 self.device.configure(text=value + "   ·   Whisper на CPU")
                 self.overlay.configure(state="normal")
         elif kind in ("hint", "status"):
@@ -444,8 +494,10 @@ class Interface:
             self.result.set(text)
             self.state.set("Перевод в буфере")
         elif kind == "code":
-            self.code.set(value)
-            self.copy.configure(state="normal")
+            self.show_invite(value)
+        elif kind == "paired":
+            self.dismiss_invite()
+            self.state.set("Телефон подключён")
         elif kind == "overlay":
             self.overlay.configure(text="Скрыть субтитры" if value else "Показать субтитры")
 

@@ -31,6 +31,9 @@ def worker(conn, store, cfg, verify, stop):
 
         overlay = None
         models = None
+        invitations = []
+        args.allow_pairing = invitations.append
+        args.paired = lambda: events.put(("paired", None))
         args.observe = lambda model: events.put(("observed", model))
         serving = False
         unloading = None
@@ -77,7 +80,11 @@ def worker(conn, store, cfg, verify, stop):
                     return
                 while conn.poll():
                     command = conn.recv()
-                    if isinstance(command, tuple) and command[0] == "screen":
+                    if command == "invite" and invitations and not stop.is_set():
+                        conn.send(("code", invitations[0].issue()))
+                    elif command == "cancel_invite" and invitations:
+                        invitations[0].revoke()
+                    elif isinstance(command, tuple) and command[0] == "screen":
                         if models and models.model_state()[0] and not stop.is_set():
                             threading.Thread(target=screen_text, args=command[1:], daemon=True).start()
                         else:

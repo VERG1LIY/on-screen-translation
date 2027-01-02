@@ -168,10 +168,14 @@ class ModelSettingsActivity : Activity() {
             14f, Palette.muted
         ), 5)
         ui.add(lanCard, ui.button("Сканировать QR-код", primary = true) {
-            if (!pairingBusy) IntentIntegrator(this)
-                .setDesiredBarcodeFormats(IntentIntegrator.QR_CODE_TYPES)
-                .setPrompt("Наведите камеру на QR-код OST")
-                .setBeepEnabled(false).setBarcodeImageEnabled(false).initiateScan()
+            if (!pairingBusy) {
+                val scanner = IntentIntegrator(this)
+                scanner.setDesiredBarcodeFormats(IntentIntegrator.QR_CODE_TYPES)
+                scanner.setPrompt("Наведите камеру на QR-код OST")
+                scanner.setBeepEnabled(false)
+                scanner.setBarcodeImageEnabled(false)
+                scanner.initiateScan()
+            }
         }, 12)
         // This preference is LAN-only; external API fragment sizes remain unchanged.
         lanPreset = if (savedInstanceState?.containsKey("lan_window") == true)
