@@ -1,0 +1,78 @@
+name: Publish OST v0.8.0
+on:
+  push:
+    branches: [feature/ost-windows]
+    paths: ['.github/workflows/publish-ost-080.yml']
+permissions: {}
+jobs:
+  publish:
+    if: github.repository == 'VERG1LIY/on-screen-translation' && github.event.before == '55934739c5f0316534a12dde85567715f3e334f0' && github.event.head_commit.message == 'Publish the verified OST v0.8.0 builds'
+    permissions:
+      contents: write
+      actions: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      SOURCE_SHA: '55934739c5f0316534a12dde85567715f3e334f0'
+      TAG: v0.8.0
+    steps:
+      - name: Verify the tested artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          fetch_build() {
+            local run="$1" artifact="$2" digest="$3" file="$4" build_sha="$5"
+            gh api "repos/$GH_REPO/actions/runs/$run" | jq -e --arg sha "$build_sha" '.head_sha == $sha and .conclusion == "success" and .head_branch == "feature/ost-windows"'
+            gh api "repos/$GH_REPO/actions/artifacts/$artifact/zip" > build.zip
+            echo "$digest  build.zip" | sha256sum --check
+            unzip -p build.zip "$file" > "$file"
+            test -s "$file"
+          }
+          fetch_build 53273564764 18455173614 e6be28e310ea7369b529f34dca4ec4310aa75c6cf4c3ed13a349356e61a6d833 OST.exe f420c09c1b720c608fa79ecd1cc9fcbe8595c85c
+          fetch_build 53274450660 18455779239 e137ff9d2f21cda90121bdffc4acd43c1343da8ca09625f88bca8fa7172449b2 OST-Android-preview.apk 55934739c5f0316534a12dde85567715f3e334f0
+          echo '64a60a4ecea86f39b64aa2c8e44eabf486fa8ff1b2a04ff4de2a18cfaf3ab354  OST.exe' | sha256sum --check
+          echo '02884ec85c42c0017e8ec3849a5d63f9e22a8798f0c61aca1ae46962415c9e17  OST-Android-preview.apk' | sha256sum --check
+          file OST.exe | grep 'PE32+'
+          unzip -tq OST-Android-preview.apk
+          sha256sum OST.exe OST-Android-preview.apk | tee SHA256SUMS.txt
+      - name: Create and verify release assets before publishing
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > notes.md <<'NOTES'
+          OST распознаёт английский текст по одному снимку и показывает русский перевод поверх исходных надписей. Для перевода после прокрутки сделайте новый снимок.
+
+          ## Windows x64
+
+          Закройте OST через «Выход» в трее. Поместите **OST.exe** в папку `pc-server` прежней установки. Языковые модели поставляются отдельно. Их пути можно выбрать в настройках.
+
+          - Когда индикатор «Перевод» зелёный, нажмите левой кнопкой на значок OST в трее или выберите «Перевести область». Выделите текст мышью. Щелчок по результату или Esc закрывает перевод.
+          - В боковом меню появились отдельные индикаторы перевода и распознавания речи. Нажмите на зелёный индикатор, чтобы выгрузить соответствующую модель. Субтитры требуют обе модели.
+          - В режиме «Чат CS2» перевод области работает без Whisper и сохраняет содержимое буфера обмена. Программа не меняет файлы игры.
+
+          ## Android 10 и новее
+
+          Установите **OST-Android-preview.apk** вручную. OST Preview устанавливается отдельно от основного приложения. Из-за временной подписи для обновления предыдущей Preview может потребоваться её удаление. Сначала сохраните параметры подключения.
+
+          1. Подключите ПК с запущенным сервером OST или настройте свой сервер перевода.
+          2. Нажмите «Перевести экран» и разрешите показ поверх приложений и захват экрана.
+          3. Нажмите плавающую кнопку «Ая». Касание результата возвращает кнопку. Её можно перетаскивать, а удержание завершает сеанс.
+
+          Снимок обрабатывается на устройстве. Распознанный текст передаётся выбранному серверу. Избегайте сканирования личных данных. Некоторые приложения и системные окна запрещают захват или наложения.
+
+          [Инструкция и настройка подключения](https://github.com/VERG1LIY/on-screen-translation/blob/v0.8.0/WINDOWS.md) · [Проверка EXE с локальными моделями](https://github.com/VERG1LIY/on-screen-translation/actions/runs/53273564764) · [Проверка APK на эмуляторе с тестовым сервером](https://github.com/VERG1LIY/on-screen-translation/actions/runs/53274450660)
+
+          Контрольные суммы обоих файлов находятся в SHA256SUMS.txt.
+          NOTES
+          gh release create "$TAG" --target "$SOURCE_SHA" --draft --title "OST 0.8.0 · Перевод с экрана для Windows и Android" --notes-file notes.md OST.exe OST-Android-preview.apk SHA256SUMS.txt
+          release_id=$(gh release view "$TAG" --json databaseId --jq .databaseId)
+          gh api "repos/$GH_REPO/releases/$release_id" > draft.json
+          jq -e --arg sha "$SOURCE_SHA" '.draft and .target_commitish == $sha and (.assets | length) == 3' draft.json
+          for file in OST.exe OST-Android-preview.apk SHA256SUMS.txt; do
+            expected="sha256:$(sha256sum "$file" | cut -d' ' -f1)"
+            jq -e --arg name "$file" --arg digest "$expected" 'any(.assets[]; .name == $name and .digest == $digest and .state == "uploaded")' draft.json
+          done
+          gh release edit "$TAG" --draft=false --latest
+          gh release view "$TAG" --json url,assets,isDraft
