@@ -96,8 +96,9 @@ jobs:
           $file = Join-Path $d 'sample.jks'
           $other = Join-Path $d 'other.jks'
           foreach ($item in $file,$other) {
-            keytool -genkeypair -storetype JKS -keystore $item -storepass fixture-store -keypass fixture-key -alias customAlias -keyalg RSA -keysize 2048 -validity 30 -dname CN=Disposable
+            keytool -genkeypair -storetype JKS -keystore temporary.jks -storepass fixture-store -keypass fixture-key -alias customAlias -keyalg RSA -keysize 2048 -validity 30 -dname CN=Disposable
             if ($LASTEXITCODE) { throw 'Fixture failed' }
+            Move-Item -LiteralPath temporary.jks -Destination $item
           }
           $original = (Get-FileHash $file).Hash
           foreach ($i in 1,2) {
