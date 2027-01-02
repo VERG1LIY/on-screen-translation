@@ -1,5 +1,8 @@
 name: Publish signed OST Android
 on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish-stable-android.yml']
   workflow_dispatch:
     inputs:
       apk_sha256:
@@ -11,7 +14,9 @@ permissions:
   actions: read
 jobs:
   publish:
-    if: github.ref == 'refs/heads/main' && github.repository == 'VERG1LIY/on-screen-translation'
+    if: >-
+      (github.event_name == 'workflow_dispatch' || github.event.before == 'ab265f25c31376f5d19adc617dd78bf244dbd2c2') &&
+      github.ref == 'refs/heads/main' && github.repository == 'VERG1LIY/on-screen-translation'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
@@ -20,7 +25,8 @@ jobs:
       TAG: v0.8.1-android.1
       SOURCE: c3d9b3c5dfa93da45ba421c08dafc690fd04a854
       BUILD: '53282913930'
-      APK_HASH: ${{ inputs.apk_sha256 }}
+      APK_HASH: ${{ github.event_name == 'push' && 'b4469f5e7e5053e84cac5d52bf4b96d08404a345f16252706def07f218b85539' || inputs.apk_sha256 }}
+      DRAFT_SHA: ab265f25c31376f5d19adc617dd78bf244dbd2c2
       CERT: ${{ secrets.OST_CERT_SHA256 }}
     steps:
       - name: Require tested revision, exact uploaded bytes, package, version and pinned signer
@@ -29,16 +35,32 @@ jobs:
           [[ "$CERT" =~ ^[a-f0-9]{64}$ && "$APK_HASH" =~ ^[a-f0-9]{64}$ ]]
           gh api "repos/$GH_REPO/actions/runs/$BUILD" | jq -e --arg sha "$SOURCE" '.conclusion=="success" and .head_branch=="main" and .head_sha==$sha'
           gh release view "$TAG" --json isDraft,targetCommitish,databaseId > draft.json
-          jq -e --arg sha "$GITHUB_SHA" '.isDraft and .targetCommitish==$sha' draft.json
+          jq -e --arg sha "$DRAFT_SHA" '.isDraft and .databaseId==507514537 and .targetCommitish==$sha' draft.json
+          gh api "repos/$GH_REPO/compare/$DRAFT_SHA...$GITHUB_SHA" | jq -e '(.files|length)==1 and .files[0].filename==".github/workflows/publish-stable-android.yml"'
           gh api "repos/$GH_REPO/compare/$SOURCE...$GITHUB_SHA" | jq -e '(.status=="ahead" or .status=="identical") and (.files|length)<300 and all(.files[]; (.filename|startswith("app/")|not))' 
           gh release download "$TAG" -p OST-Android.apk -p OST.exe
           echo "$APK_HASH  OST-Android.apk" | sha256sum -c -
           echo "f29a856c08c7aed924b0f9791cb0efcfce8103e1ba0d4424b18da38aa708c4b8  OST.exe" | sha256sum -c -
           sdk=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
           "$sdk" verify --print-certs OST-Android.apk > certificates
-          test "$(grep -c 'certificate SHA-256 digest:' certificates)" = 1
-          grep -Fxq "Signer #1 certificate SHA-256 digest: $CERT" certificates
+          # Build Tools 37 emits one line per scheme. Require every fingerprint to match.
+          python3 - <<'PYTHON'
+          import os, re
+          lines = [line.strip() for line in open('certificates') if 'certificate SHA-256 digest:' in line]
+          if not lines:
+              raise SystemExit('Missing signing certificate')
+          seen = set()
+          for line in lines:
+              m = re.fullmatch(r'(Signer #1|V[23](?:\.1)? Signer:) certificate SHA-256 digest: ([0-9a-fA-F]{64})', line)
+              if not m or m[1] in seen:
+                  raise SystemExit('Unexpected signer format or multiple signers: ' + line.partition('certificate SHA-256')[0])
+              if m[2].lower() != os.environ['CERT']:
+                  raise SystemExit('Signing certificate differs from pinned certificate')
+              seen.add(m[1])
+          print('Pinned certificate verified:', sorted(seen))
+          PYTHON
           "${sdk%/*}/aapt" dump badging OST-Android.apk > info
+          head -1 info
           grep -Fq "package: name='io.github.verg1liy.onscreentranslation.ost' versionCode='14' versionName='0.8.1'" info
           gh run download "$BUILD" -n unsigned-android
           python3 - <<'PY'
@@ -57,5 +79,5 @@ jobs:
             h="sha256:$(sha256sum "$f" | cut -d' ' -f1)"
             jq -e --arg f "$f" --arg h "$h" 'any(.assets[]; .name==$f and .digest==$h and .state=="uploaded")' final.json
           done
-          gh release edit "$TAG" --draft=false --latest
+          gh release edit "$TAG" --target "$GITHUB_SHA" --draft=false --latest
           gh release view "$TAG" --json url,isDraft
