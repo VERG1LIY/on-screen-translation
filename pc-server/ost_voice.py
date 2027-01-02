@@ -30,6 +30,17 @@ def worker(conn, store, cfg, verify, stop):
 
         overlay = None
         models = None
+        args.observe = lambda model: events.put(("observed", model))
+        serving = False
+        unloading = None
+        previous = None
+
+        def release(key):
+            try:
+                models.unload(key)
+                events.put(("released", key))
+            except Exception as exc:
+                events.put(("release_error", str(exc)))
 
         def run():
             try:
@@ -50,7 +61,7 @@ def worker(conn, store, cfg, verify, stop):
             events.put(("overlay", False))
 
         def poll():
-            nonlocal models, overlay
+            nonlocal models, overlay, previous, serving, unloading
             try:
                 if stop.is_set():
                     root.quit()
@@ -61,7 +72,13 @@ def worker(conn, store, cfg, verify, stop):
                         stop.set()
                         if overlay:
                             overlay.close()
-                    elif command == "toggle" and models and not stop.is_set():
+                    elif command in ("translation", "speech") and models and not unloading:
+                        if overlay:
+                            overlay.close()
+                        unloading = command
+                        threading.Thread(target=release, args=(command,), daemon=True).start()
+                    elif (command == "toggle" and serving and not stop.is_set()
+                          and not unloading and all(models.model_state())):
                         if overlay:
                             overlay.close()
                         else:
@@ -69,13 +86,41 @@ def worker(conn, store, cfg, verify, stop):
                             events.put(("overlay", True))
                 while not events.empty():
                     kind, data = events.get()
-                    if kind == "ready":
+                    if kind == "observed":
                         models = data
-                        data = models.backend_detail
+                        continue
+                    if kind == "ready":
+                        serving = True
+                        continue
+                    if kind in ("released", "release_error"):
+                        unloading = None
+                        if kind == "release_error":
+                            conn.send(("release_error", data))
+                        previous = None
+                        continue
                     if kind == "stopped":
                         root.quit()
                         return
                     conn.send((kind, data))
+                if models and not stop.is_set():
+                    pid, speech = models.model_state()
+                    if serving and not pid and not models.translation_disabled.is_set():
+                        # An idle translator can die without an active request.
+                        # Wait for an in-flight GPU fallback to finish first.
+                        if models.translation_lock.acquire(blocking=False):
+                            try:
+                                pid, speech = models.model_state()
+                                if not pid:
+                                    models.translation_disabled.set()
+                            finally:
+                                models.translation_lock.release()
+                    state = (pid, speech, serving, models.backend_detail, unloading,
+                             models.translation_disabled.is_set(), models.speech_disabled.is_set())
+                    if state != previous:
+                        if overlay and (not pid or not speech):
+                            overlay.close()
+                        conn.send(("models", state))
+                        previous = state
             except (EOFError, OSError):
                 stop.set()
                 root.quit()

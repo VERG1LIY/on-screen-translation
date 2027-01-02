@@ -67,6 +67,7 @@ class BackendTests(unittest.TestCase):
     def model(self):
         model = Models.__new__(Models)
         model.translation_lock = threading.Lock()
+        model.translation_disabled = threading.Event()
         model.backend = "gpu"
         model.origin = "http://127.0.0.1:12345"
         model.token = "fixture"
@@ -84,6 +85,17 @@ class BackendTests(unittest.TestCase):
                 self.assertIs(output, response)
             self.assertEqual(model.backend, "cpu")
             self.assertEqual(request.call_count, 2)
+
+    def test_manual_stop_blocks_fallback(self):
+        model = self.model()
+        model.llama = None
+        model.unload("translation")
+        with patch("server.LOCAL_HTTP.open") as request:
+            with self.assertRaises(InterruptedError):
+                with model.completion("hello", True):
+                    self.fail("unexpected completion")
+            request.assert_not_called()
+        self.assertEqual(model.backend, "gpu")
 
     def test_no_retry_midstream(self):
         model = self.model()

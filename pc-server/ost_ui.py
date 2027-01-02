@@ -10,6 +10,7 @@ import tkinter as tk
 from tkinter import filedialog
 
 import customtkinter as ui
+from PIL import Image, ImageDraw
 from logo import brand_image
 from ost_session import Session
 import ost_palette
@@ -50,6 +51,23 @@ def entry(parent, variable=None, hint="", size=14):
                         text_color=TEXT, font=font(size))
 
 
+def lamp_image(state, light):
+    # The outer halo follows the lamp. The centre also changes shape for colour blindness.
+    colors = {"on": ("#69d6a0", "#17724a"), "off": ("#f18e8b", "#b44142"),
+              "busy": ("#eac182", "#976219")}
+    color = colors[state][int(light)]
+    icon = Image.new("RGBA", (80, 80))
+    draw = ImageDraw.Draw(icon)
+    draw.ellipse((2, 2, 77, 77), fill=color+"28")
+    if state == "busy":
+        draw.arc((17, 17, 62, 62), -65, 212, fill=color, width=10)
+    else:
+        draw.ellipse((17, 17, 62, 62), fill=color)
+        if state == "off":
+            draw.rounded_rectangle((26, 36, 53, 43), radius=3, fill="#ffffff")
+    return icon
+
+
 class Interface:
     def __init__(self, store, check=False):
         self.palette = ost_palette.system()
@@ -85,7 +103,7 @@ class Interface:
         side = panel(root, SIDE)
         side.pack(side="left", fill="y")
         title = panel(side)
-        title.pack(fill="x", padx=19, pady=(22, 32))
+        title.pack(fill="x", padx=19, pady=(19, 18))
         self.logo = ui.CTkImage(brand_image(96), size=(42, 42))
         label(title, "   OST", TEXT, 25, True, image=self.logo, compound="left").pack(anchor="w")
         self.tabs = {}
@@ -100,10 +118,22 @@ class Interface:
             glyph.place(x=11, rely=.5, anchor="w")
             glyph.bind("<Button-1>", lambda _, key=name: self.select(key))
             self.tabs[name] = (item, glyph)
-        button(side, "Выход", self.exit, width=159).pack(side="bottom", padx=14, pady=(8, 18))
+        self.lamps = {}
+        self.lamp_images = {state: ui.CTkImage(light_image=lamp_image(state, True),
+                                               dark_image=lamp_image(state, False), size=(20, 20))
+                            for state in ("on", "off", "busy")}
+        for key, title in (("translation", "Перевод"), ("speech", "Распознавание")):
+            lamp = ui.CTkButton(side, width=166, height=34, corner_radius=16,
+                                anchor="w", border_spacing=10, text=title, font=font(14),
+                                image=self.lamp_images["off"], fg_color=SIDE, hover_color=FIELD,
+                                text_color=TEXT, text_color_disabled=DIM, state="disabled",
+                                command=lambda k=key: self.stop_model(k))
+            lamp.pack(padx=13, pady=(13 if key == "translation" else 0, 0))
+            self.lamps[key] = lamp
+        button(side, "Выход", self.exit, width=159).pack(side="bottom", padx=14, pady=(6, 12))
         self.tray_button = button(side, "В трей", self.hide, width=159, state="disabled")
         self.tray_button.pack(side="bottom")
-        label(side, "Windows   /   0.7.0", DIM, 12).pack(side="bottom", pady=8)
+        label(side, "Windows   /   0.7.1", DIM, 12).pack(side="bottom", pady=8)
         main = panel(root)
         main.pack(fill="both", expand=True, padx=20, pady=(12, 14))
         self.heading = label(main, "", size=33, bold=True)
@@ -153,7 +183,7 @@ class Interface:
             if isinstance(widget, (ui.CTk, ui.CTkFrame, ui.CTkLabel, ui.CTkButton,
                                    ui.CTkEntry, ui.CTkCheckBox, ui.CTkOptionMenu, ui.CTkScrollableFrame)):
                 for key in ("fg_color", "bg_color", "text_color", "hover_color", "border_color",
-                            "checkmark_color", "button_color", "button_hover_color", "placeholder_text_color"):
+                            "text_color_disabled", "checkmark_color", "button_color", "button_hover_color", "placeholder_text_color"):
                     try:
                         value = widget.cget(key)
                         if isinstance(value, str) and value in swap:
@@ -324,16 +354,34 @@ class Interface:
         if restart or self.cfg.mode != name or (self.session.cfg is None and not self.session.stopping):
             self.cfg = replace(self.cfg, mode=name)
             self.error = ""
+            if self.cfg.blocked():
+                # Merely navigating back from settings cannot undo a manual stop.
+                self.session.switch(None)
+                return
             self.session.switch(self.cfg, self.full.get())
             if name == "voice":
                 self.full.set(False)
 
+    def stop_model(self, key):
+        session = self.session
+        if (self.busy or self.closing or session.stopping or session.unloading
+                or session.lights.get(key) != "on"):
+            return
+        self.cfg = replace(self.cfg, **{"hold_"+key: True})
+        session.stop_model(key)
+        try:
+            self.store.save(self.cfg)
+        except OSError:
+            self.error = "Не удалось сохранить остановку модели"
+            self.state.set(self.error)
+
     def power_click(self):
         if self.busy:
             return
-        if self.session.cfg:
+        if self.session.cfg and not self.session.partial:
             self.session.switch(None)
         else:
+            self.cfg = self.cfg.resume()
             self.select(self.cfg.mode, True)
 
     def submit(self):
@@ -347,19 +395,29 @@ class Interface:
             self.state.set("Код скопирован")
 
     def notify(self, kind, value):
-        if kind in ("stopping", "stopped", "error"):
+        if kind == "lights":
+            for key, state in value.items():
+                self.lamps[key].configure(image=self.lamp_images[state],
+                                          state="normal" if state == "on" else "disabled")
+        elif kind in ("stopping", "stopped", "error", "releasing", "partial"):
             self.send.configure(state="disabled")
             self.copy.configure(state="disabled")
             self.overlay.configure(state="disabled", text="Показать субтитры")
-            self.power.configure(state="disabled" if kind == "stopping" else "normal", text="Запустить")
+            self.power.configure(state="disabled" if kind in ("stopping", "releasing") else "normal", text="Запустить")
             self.device.configure(text="")
             self.code.set("")
             self.dot.configure(text_color=DIM)
             if kind == "error":
                 self.error = value
                 self.dot.configure(text_color=ERROR)
-            self.state.set(self.error or ("Остановка…" if kind == "stopping" else "Остановлено"))
+            if kind == "partial":
+                self.state.set("Субтитры на паузе")
+                self.device.configure(text="Для работы нужны обе модели. Нажмите «Запустить».")
+            else:
+                self.state.set(self.error or ("Остановка…" if kind in ("stopping", "releasing") else "Остановлено"))
         elif kind == "loading":
+            self.overlay.configure(state="disabled", text="Показать субтитры")
+            self.dot.configure(text_color=DIM)
             self.power.configure(state="normal", text="Остановить")
             self.state.set("Загружаю модели…")
         elif kind == "ready":
@@ -371,7 +429,7 @@ class Interface:
                 self.device.configure(text=value + "   ·   Whisper на CPU")
                 self.overlay.configure(state="normal")
         elif kind in ("hint", "status"):
-            if not self.busy and (kind == "hint" or value.startswith("Готово")):
+            if not self.busy and (kind == "hint" or (self.session.ready and value.startswith("Готово"))):
                 self.state.set(value)
         elif kind == "translated":
             source, text = value

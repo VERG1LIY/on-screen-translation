@@ -1,5 +1,6 @@
 """Runs only on disposable Windows CI desktops with local weights."""
 import sys
+import ctypes
 import time
 from PIL import ImageGrab
 
@@ -31,11 +32,33 @@ def verify(app, folder):
             assert len(app.pages["settings"].winfo_children()) == 2
         ImageGrab.grab((x, y, x + root.winfo_width(), y + root.winfo_height())).save(folder / ("preview-"+name+".png"))
 
+    def alive(pid):
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.OpenProcess.restype = ctypes.c_void_p
+        handle = ctypes.c_void_p(kernel.OpenProcess(0x100000, False, pid))
+        if not handle:
+            assert ctypes.get_last_error() == 87
+            return False
+        try:
+            return kernel.WaitForSingleObject(handle, 0) == 258
+        finally:
+            kernel.CloseHandle(handle)
+
+    def verify_lamps(translation, speech):
+        assert session.lights == dict(translation=translation, speech=speech), session.lights
+        for key, state in session.lights.items():
+            button = app.lamps[key]
+            assert button.cget("image") is app.lamp_images[state]
+            assert button.winfo_ismapped() and button.winfo_height() >= 26
+            assert (button.cget("state") == "normal") == (state == "on")
+        note(f"Translation={translation}, speech={speech}, llama PID={session.translator_pid}")
+
     note("Main window ready")
     session = app.session
     try:
         until(lambda: session.ready)
         assert session.gate.active and "faster_whisper" not in sys.modules
+        verify_lamps("on", "off")
         note("Chat without speech imports")
         app.source.insert(0, "Двое на банане")
         app.submit()
@@ -57,16 +80,72 @@ def verify(app, folder):
         app.recolor(("#e45126", True))
         screen("settings-light")
         app.recolor(("#34a879", False))
+        old_pid = session.translator_pid
+        app.lamps["translation"].invoke()
+        until(lambda: not session.stopping and not session.cfg)
+        assert not alive(old_pid) and not session.gate.active
+        app.select("chat")
+        verify_lamps("off", "off")
+        assert app.store.load().blocked() and not session.cfg
+        screen("off")
+        app.power.invoke()
+        until(lambda: session.ready)
+        verify_lamps("on", "off")
         note("Starting speech worker")
         app.select("voice")
         until(lambda: session.ready and session.child and session.child.is_alive())
         assert not session.gate.active and session.engine is None
         screen("voice")
-        note("Whisper ready in worker")
+        verify_lamps("on", "on")
+        child, pid = session.child.pid, session.translator_pid
+        app.lamps["speech"].invoke()
+        until(lambda: session.partial)
+        verify_lamps("on", "off")
+        assert session.child.pid == child and session.translator_pid == pid and alive(pid)
+        assert app.overlay.cget("state") == "disabled"
+        note("Whisper unload_model verified, kept same translator and worker")
+        app.select("settings")
+        app.select("voice")
+        screen("paused")
+        verify_lamps("on", "off")
+        app.recolor(("#586bdb", True))
+        app.power.invoke()
+        until(lambda: session.ready)
+        assert not alive(child) and not alive(pid)
+        verify_lamps("on", "on")
+        screen("voice-light")
+        child, pid = session.child.pid, session.translator_pid
+        app.lamps["translation"].invoke()
+        until(lambda: session.partial)
+        verify_lamps("off", "on")
+        assert session.child.pid == child and not alive(pid)
+        note("Translator exited, native Whisper still loaded")
+        screen("speech-only")
+        app.lamps["speech"].invoke()
+        until(lambda: session.child is None)
+        assert not alive(child)
+        verify_lamps("off", "off")
+        app.power.invoke()
+        until(lambda: session.ready)
+        verify_lamps("on", "on")
+        child, pid = session.child.pid, session.translator_pid
         app.select("chat")
         until(lambda: session.ready and session.gate.active and session.child is None)
         assert "faster_whisper" not in sys.modules
+        assert not alive(child) and not alive(pid)
         note("Worker stopped before chat restart")
+        verify_lamps("on", "off")
+        session.engine.process.terminate()
+        deadline = time.monotonic() + 8
+        while session.cfg and time.monotonic() < deadline:
+            app.root.update()
+            time.sleep(.025)
+        assert app.error and not session.cfg and not session.gate.active
+        verify_lamps("off", "off")
+        note("Unexpected translator exit detected")
+        app.power.invoke()
+        until(lambda: session.ready)
+        verify_lamps("on", "off")
         app.exit()
         until(lambda: not session.engine and not session.stopping)
         note("OST_CHECK_OK")

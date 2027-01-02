@@ -175,7 +175,8 @@ def discover(sock, address, token, stop):
 class Models:
     def __init__(self, models, runtime, llama, stop, status, *, backend='cpu',
                  gpu_llama=None, force_verify=False, profile='quality',
-                 translation_path=None, whisper_path=None, digest=TRANSLATION_MODEL_SHA256):
+                 translation_path=None, whisper_path=None, digest=TRANSLATION_MODEL_SHA256,
+                 observe=None):
         self.recognition_lock = threading.Lock()
         self.translation_lock = threading.Lock()
         whisper = whisper_path or models / "hf-cache" / "models--Systran--faster-distil-whisper-small.en" / "snapshots" / WHISPER_REVISION
@@ -199,6 +200,11 @@ class Models:
         self.cpu_llama, self.stop, self.status = llama, stop, status
         self.profile = profile
         self.llama = None
+        self.ready_process = None
+        self.translation_disabled = threading.Event()
+        self.speech_disabled = threading.Event()
+        if observe:
+            observe(self)
         self.backend = "cpu"
         self.backend_detail = "CPU"
         if backend == "gpu":
@@ -226,8 +232,35 @@ class Models:
             self.start_engine(llama)
         status(f"Translation: {self.backend_detail}; Whisper: CPU")
 
+    def model_state(self):
+        # A Popen instance is not a readiness signal. Publish its PID only after /health.
+        process = self.ready_process
+        translator = process.pid if process and process.poll() is None else None
+        speech = self.whisper
+        return translator, bool(speech and speech.model.model_is_loaded)
+
+    def unload(self, key):
+        # The request paths check these latches inside their locks too. A queued
+        # fragment must not start another inference or trigger GPU recovery.
+        if key == "translation":
+            self.translation_disabled.set()
+            with self.translation_lock:
+                self.close()
+        elif key == "speech":
+            self.speech_disabled.set()
+            with self.recognition_lock:
+                if self.whisper is not None:
+                    native = self.whisper.model
+                    native.unload_model()
+                    if native.model_is_loaded:
+                        raise RuntimeError("Whisper не освободил модель")
+                    self.whisper = None
+                    get_vad_model.cache_clear()
+        else:
+            raise ValueError(key)
+
     def start_engine(self, executable, device=None):
-        if self.stop.is_set():
+        if self.stop.is_set() or self.translation_disabled.is_set():
             raise InterruptedError()
         with socket.socket() as available_port:
             available_port.bind(("127.0.0.1", 0))
@@ -247,6 +280,7 @@ class Models:
             )
         try:
             self.wait_until_ready(self.stop)
+            self.ready_process = self.llama
         except BaseException:
             self.close()
             raise
@@ -276,6 +310,8 @@ class Models:
 
     def recognize(self, samples):
         with self.recognition_lock:
+            if self.speech_disabled.is_set():
+                raise InterruptedError("Распознавание остановлено")
             segments, info = self.whisper.transcribe(
                 samples, language="en", beam_size=1, condition_on_previous_text=False,
                 vad_filter=True,
@@ -303,10 +339,13 @@ class Models:
             return LOCAL_HTTP.open(query, timeout=30)
 
         with self.translation_lock:
+            if self.translation_disabled.is_set():
+                raise InterruptedError("Перевод остановлен")
             try:
                 response = open_response()
             except (OSError, error.URLError) as exc:
-                if self.backend != "gpu" or (isinstance(exc, error.HTTPError) and exc.code < 500):
+                if (self.translation_disabled.is_set() or self.backend != "gpu"
+                        or (isinstance(exc, error.HTTPError) and exc.code < 500)):
                     raise
                 LOGGER.warning("GPU request failed before response; switching to CPU")
                 self.start_cpu_fallback()
@@ -317,6 +356,7 @@ class Models:
                 yield response
 
     def close(self):
+        self.ready_process = None
         if self.llama is not None and self.llama.poll() is None:
             self.llama.terminate()
             try:
@@ -409,6 +449,10 @@ class CaptionHandler(BaseHTTPRequestHandler):
         except ValueError:
             length = 0
         text_only = self.path == "/v1/translate"
+        if ((not text_only and server.models.speech_disabled.is_set()) or
+                (self.path != "/v1/recognize" and server.models.translation_disabled.is_set())):
+            self.reply(503, {"error": "Model stopped"})
+            return
         size = (1, MAX_TEXT) if text_only else (44, MAX_AUDIO)
         mime = "text/plain" if text_only else "audio/wav"
         if not size[0] <= length <= size[1] or self.headers.get_content_type() != mime:
@@ -504,7 +548,8 @@ def serve(args, ip, stop, status, publish, ready=lambda _model: None):
                                force_verify=args.force_verify, profile=args.profile,
                                translation_path=getattr(args, "translation_path", None),
                                whisper_path=getattr(args, "whisper_path", None),
-                               digest=getattr(args, "digest", TRANSLATION_MODEL_SHA256))
+                               digest=getattr(args, "digest", TRANSLATION_MODEL_SHA256),
+                               observe=getattr(args, "observe", None))
         try:
             server.timeout = 0.3
             if not stop.is_set():

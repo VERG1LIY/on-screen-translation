@@ -41,6 +41,16 @@ class Options:
     profile: str = "quality"
     ip: str = ""
     sound: bool = True
+    hold_translation: bool = False
+    hold_speech: bool = False
+
+    def blocked(self):
+        return self.hold_translation or (self.mode == "voice" and self.hold_speech)
+
+    def resume(self):
+        return replace(self, hold_translation=False,
+                       hold_speech=self.hold_speech and self.mode != "voice")
+
 
     def update_models(self, translation, speech):
         """Pin a custom file on explicit selection only. Never replace the stock digest."""
@@ -87,6 +97,7 @@ class Store:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
             cfg = Options(**raw)
             if (cfg.mode not in ("chat", "voice") or cfg.backend not in ("cpu", "gpu")
+                    or type(cfg.hold_translation) is not bool or type(cfg.hold_speech) is not bool
                     or cfg.profile not in PROFILES or type(cfg.sound) is not bool
                     or not all(isinstance(s, str) for s in (cfg.translation, cfg.speech, cfg.ip, cfg.digest))
                     or len(cfg.digest) != 64):

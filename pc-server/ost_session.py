@@ -1,6 +1,5 @@
 """Mutually exclusive modes. All state changes run on the Windows UI thread."""
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import replace
 import multiprocessing as mp
 from pathlib import Path
 import winsound
@@ -22,7 +21,52 @@ class Session:
         self.generation = 0
         self.closed = self.stopping = self.ready = False
         self.cfg = self.pending = None
+        self.lights = {"translation": "off", "speech": "off"}
+        self.translator_pid = self.unloading = None
+        self.partial = False
         self.tick()
+
+    def indicators(self, translation, speech):
+        state = dict(translation=translation, speech=speech)
+        if state != self.lights:
+            self.lights = state
+            self.notify("lights", state)
+
+    def stop_model(self, key):
+        if self.stopping or self.unloading or self.lights.get(key) != "on":
+            return
+        other = "speech" if key == "translation" else "translation"
+        if not self.child or self.lights[other] == "off":
+            self.switch(None)
+            return
+        self.ready = False
+        self.unloading = key
+        self.indicators(**{**self.lights, key: "busy"})
+        self.notify("releasing", key)
+        self.command(key)
+
+    def voice_state(self, data):
+        pid, speech, serving, backend, releasing, no_translation, no_speech = data
+        self.translator_pid = pid
+        translation = "on" if pid else ("off" if no_translation else "busy")
+        recognition = "on" if speech else "off"
+        if self.unloading:
+            done = (self.unloading == "translation" and no_translation and not pid
+                    or self.unloading == "speech" and no_speech and not speech)
+            if releasing or not done:
+                return
+            self.unloading = None
+        self.indicators(translation, recognition)
+        self.partial = bool(serving and (no_translation or no_speech or not speech))
+        self.ready = bool(serving and pid and speech and not self.partial)
+        if self.ready:
+            self.notify("ready", backend)
+        elif self.partial:
+            self.notify("partial", "Перевод" if not pid else "Распознавание")
+            if not (pid or speech):
+                self.switch(None)
+        else:
+            self.notify("loading", "voice")
 
     def switch(self, cfg, verify=False):
         self.pending = (cfg, verify) if cfg else None
@@ -34,6 +78,9 @@ class Session:
         self.generation += 1
         self.stopping = True
         self.ready = False
+        self.partial = False
+        self.unloading = None
+        self.indicators(**{k: "busy" if v != "off" else "off" for k,v in self.lights.items()})
         self.gate.reset()
         self.notify("stopping", None)
         if self.work:
@@ -51,6 +98,9 @@ class Session:
             self.stopped()
 
     def stopped(self):
+        self.translator_pid = self.unloading = None
+        self.partial = False
+        self.indicators("off", "off")
         self.cfg = None
         self.stopping = False
         self.notify("stopped", None)
@@ -65,6 +115,7 @@ class Session:
                 self.launch(cfg, verify)
             except Exception as exc:
                 self.cfg = None
+                self.indicators("off", "off")
                 self.notify("error", str(exc))
 
     def launch(self, cfg, verify):
@@ -73,6 +124,7 @@ class Session:
             raise FileNotFoundError("Не найден встроенный llama.cpp")
         self.store.save(cfg)
         self.cfg = cfg
+        self.indicators("busy", "busy" if cfg.mode == "voice" else "off")
         self.notify("loading", cfg.mode)
         if cfg.mode == "voice":
             context = mp.get_context("spawn")
@@ -106,12 +158,22 @@ class Session:
         if future.exception():
             self.engine.close()
             self.engine = self.cfg = None
+            self.indicators("off", "off")
             self.notify("error", str(future.exception()) or "Не удалось загрузить модель")
             return
+        if self.engine.process.poll() is not None:
+            self.failed_chat()
+            return
+        self.translator_pid = self.engine.process.pid
+        self.indicators("on", "off")
         self.ready = True
         self.rev = winclip.sequence()
         self.gate.reset(True)
         self.notify("ready", "CPU · 1 поток")
+
+    def failed_chat(self):
+        self.notify("error", "Процесс перевода завершился")
+        self.switch(None)
 
     def command(self, value):
         try:
@@ -130,9 +192,17 @@ class Session:
                 break
             if self.stopping:
                 continue
-            if kind == "ready":
-                self.ready = True
-            self.notify(kind, data)
+            if kind == "models":
+                self.voice_state(data)
+            elif kind == "release_error":
+                self.unloading = None
+                self.notify("error", data)
+                self.switch(None)
+            elif kind == "error":
+                self.notify("error", data)
+                self.switch(None)
+            elif not self.unloading and not self.partial:
+                self.notify(kind, data)
 
     def tick(self):
         if self.child:
@@ -152,6 +222,8 @@ class Session:
                 self.stopped()
                 if self.closed:
                     return
+        if self.gate.active and self.engine.process.poll() is not None:
+            self.failed_chat()
         if self.gate.active:
             rev = winclip.sequence()
             if self.rev != rev:

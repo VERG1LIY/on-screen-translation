@@ -83,6 +83,16 @@ class SettingsTests(unittest.TestCase):
         self.gguf.rename(p)
         self.assertEqual(self.store.load().translation, str(p))
 
+    def test_manual_stop_persists_until_mode_start(self):
+        voice = replace(self.store.load(), mode="voice", hold_speech=True)
+        self.store.save(voice)
+        self.assertTrue(self.store.load().blocked())
+        chat = replace(self.store.load(), mode="chat")
+        self.assertFalse(chat.blocked())
+        self.assertTrue(chat.resume().hold_speech)
+        self.assertFalse(voice.resume().blocked())
+        self.assertTrue(replace(chat, hold_translation=True).blocked())
+
     def test_bad_json(self):
         self.store.runtime.mkdir(parents=True)
         self.store.path.write_text("bad")
