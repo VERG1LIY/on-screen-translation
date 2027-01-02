@@ -15,7 +15,7 @@ permissions:
 jobs:
   publish:
     if: >-
-      (github.event_name == 'workflow_dispatch' || github.event.before == 'ab265f25c31376f5d19adc617dd78bf244dbd2c2') &&
+      (github.event_name == 'workflow_dispatch' || github.event.before == 'a77899182aecc4d42114de173bb4c9f46853a3bd') &&
       github.ref == 'refs/heads/main' && github.repository == 'VERG1LIY/on-screen-translation'
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -51,7 +51,7 @@ jobs:
               raise SystemExit('Missing signing certificate')
           seen = set()
           for line in lines:
-              m = re.fullmatch(r'(Signer #1|V[23](?:\.1)? Signer:) certificate SHA-256 digest: ([0-9a-fA-F]{64})', line)
+              m = re.fullmatch(r'(Signer #1|V(?:2|3(?:\.[01])?) Signer:) certificate SHA-256 digest: ([0-9a-fA-F]{64})', line)
               if not m or m[1] in seen:
                   raise SystemExit('Unexpected signer format or multiple signers: ' + line.partition('certificate SHA-256')[0])
               if m[2].lower() != os.environ['CERT']:
