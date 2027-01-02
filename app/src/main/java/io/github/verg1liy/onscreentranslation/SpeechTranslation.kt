@@ -128,6 +128,12 @@ internal class ModelClient(lan: LanConnection?) {
         pcEndpoint ?: pc.resolve().also { pcEndpoint = it }
     }
 
+    fun pair(pc: LanConnection): String {
+        val target = pc.resolve().copy(address = "https://${pc.manualIp}:8443/v1/pair")
+        val response = post(target, "application/octet-stream", 0, paired = true) {}
+        return pc.savedCode(response.getString("token"))
+    }
+
     fun recognizeOnPc(pc: LanConnection, samples: ShortArray): String? {
         val endpoint = prepare(pc)
         if (legacyEndpoint === endpoint) return null

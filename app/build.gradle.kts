@@ -13,11 +13,11 @@ android {
         minSdk = 29
         targetSdk = 34
         manifestPlaceholders["ostAppName"] = "Перевод поверх видео"
-        versionCode = 12
-        versionName = "0.8.0"
+        versionCode = 13
+        versionName = "0.8.1"
         if (providers.gradleProperty("ostPreview").isPresent) {
             applicationId = "io.github.verg1liy.onscreentranslation.preview"
-            versionName = "0.8.0-preview"
+            versionName = "0.8.1-preview"
             manifestPlaceholders["ostAppName"] = "OST Preview"
         }
     }
@@ -36,6 +36,8 @@ android {
 }
 
 dependencies {
+    implementation("com.journeyapps:zxing-android-embedded:4.3.0")
+    implementation("com.google.zxing:core:3.5.3")
     implementation("com.google.mlkit:text-recognition:16.0.1")
 }
 

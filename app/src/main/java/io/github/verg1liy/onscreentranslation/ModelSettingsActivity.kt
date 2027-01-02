@@ -1,6 +1,9 @@
 package io.github.verg1liy.onscreentranslation
 
 import android.app.Activity
+import android.content.Intent
+import android.widget.Toast
+import com.google.zxing.integration.android.IntentIntegrator
 import android.content.Context
 import android.os.Bundle
 import android.text.InputType
@@ -82,6 +85,43 @@ internal data class TranslationSettings(
 }
 
 class ModelSettingsActivity : Activity() {
+    private var pairingBusy = false
+    private fun connect(raw: String) {
+        if (pairingBusy) return
+        val pc = LanConnection.invitation(raw.trim())
+        if (pc == null) {
+            Toast.makeText(this, "Нужен новый QR-код из OST на ПК", Toast.LENGTH_LONG).show()
+            return
+        }
+        pairingBusy = true
+        Toast.makeText(this, "Подключение к ${pc.manualIp}…", Toast.LENGTH_SHORT).show()
+        val preset = lanPreset
+        Thread {
+            val result = runCatching {
+                val client = ModelClient(pc)
+                try { client.pair(pc) } finally { client.close() }
+            }
+            runOnUiThread {
+                pairingBusy = false
+                if (isDestroyed || isFinishing) return@runOnUiThread
+                result.onSuccess {
+                    TranslationSettings.saveLan(this, it, pc.manualIp, preset)
+                    Toast.makeText(this, "ПК подключён", Toast.LENGTH_SHORT).show()
+                    finish()
+                }.onFailure {
+                    Toast.makeText(this, "Проверьте сеть и создайте новый QR-код на ПК", Toast.LENGTH_LONG).show()
+                }
+            }
+        }.start()
+    }
+
+    @Deprecated("Legacy activity result")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        val scan = IntentIntegrator.parseActivityResult(requestCode, resultCode, data)
+        if (scan != null) scan.contents?.let { connect(it) }
+        else super.onActivityResult(requestCode, resultCode, data)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val saved = TranslationSettings.read(this)
@@ -124,9 +164,15 @@ class ModelSettingsActivity : Activity() {
 
         ui.add(lanCard, ui.text("Подключение к компьютеру", 19f, bold = true))
         ui.add(lanCard, ui.text(
-            if (saved.lan == null) "Запустите сервер на ПК и введите код из его окна." else "Код сохранён. ПК найдётся в домашней сети.",
+            if (saved.lan == null) "Откройте «Субтитры» → «Подключить телефон» на ПК. Сканируйте только свой код." else "Сохранён ПК · ${saved.lan.manualIp}",
             14f, Palette.muted
         ), 5)
+        ui.add(lanCard, ui.button("Сканировать QR-код", primary = true) {
+            if (!pairingBusy) IntentIntegrator(this)
+                .setDesiredBarcodeFormats(IntentIntegrator.QR_CODE_TYPES)
+                .setPrompt("Наведите камеру на QR-код OST")
+                .setBeepEnabled(false).setBarcodeImageEnabled(false).initiateScan()
+        }, 12)
         // This preference is LAN-only; external API fragment sizes remain unchanged.
         lanPreset = if (savedInstanceState?.containsKey("lan_window") == true)
             SpeechFragmenter.Preset.restore(savedInstanceState.getString("lan_window")) else saved.lanPreset
@@ -150,12 +196,13 @@ class ModelSettingsActivity : Activity() {
         ui.add(lanCard, windows, 4)
         val secret = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
         val uri = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
-        val pairing = field(lanCard, R.id.lan_code, "Код подключения", "", secret, "OST2.…")
-        val fallback = field(lanCard, R.id.lan_ip, "Резервный IP ПК", saved.lan?.manualIp.orEmpty(), uri, "Необязательно")
-        ui.add(lanCard, ui.button("Подключить ПК", primary = true) {
+        val pairing = field(lanCard, R.id.lan_code, "Код подключения", "", secret, "OST3:…").apply { isSaveEnabled = false }
+        val fallback = field(lanCard, R.id.lan_ip, "IPv4 сохранённого ПК", saved.lan?.manualIp.orEmpty(), uri, "Необязательно")
+        ui.add(lanCard, ui.button("Подключить ПК") {
             val ip = fallback.text.toString().trim()
             val code = pairing.text.toString().trim().ifEmpty { TranslationSettings.savedLanCode(this) }
             when {
+                pairing.text.isNotBlank() -> connect(code)
                 ip.isNotEmpty() && !LanConnection.isPrivateIpv4(ip) -> {
                     fallback.error = "Укажите IPv4 из домашней сети"
                     fallback.requestFocus()

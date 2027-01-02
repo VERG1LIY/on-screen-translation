@@ -127,6 +127,50 @@ def install_sample():
         run("adb","install","page.apk")
 
 
+def verify_pairing():
+    import ssl
+    import hashlib
+    paired = threading.Event()
+
+    class PairHandler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            assert self.path == '/v1/pair'
+            assert self.headers['Authorization'] == 'Bearer ' + 'a'*32
+            assert not paired.is_set()
+            paired.set()
+            body = json.dumps({'token': 'b'*32}).encode()
+            self.send_response(200)
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1',8443),PairHandler) as https:
+        key, crt = Path(tmp)/'key.pem', Path(tmp)/'cert.pem'
+        sp.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-keyout',key,'-out',crt,
+                '-days','1','-subj','/CN=OST','-addext','subjectAltName=IP:10.0.2.2'],check=True)
+        pub = sp.check_output(['openssl','x509','-in',crt,'-pubkey','-noout'])
+        der = sp.check_output(['openssl','pkey','-pubin','-outform','DER'],input=pub)
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(crt,key)
+        https.socket = ctx.wrap_socket(https.socket,server_side=True)
+        threading.Thread(target=https.serve_forever,daemon=True).start()
+        wait('^Модели$')
+        hide_keyboard()
+        wait('^ПК по Wi-Fi$')
+        hide_keyboard()
+        wait('Сканировать QR-код', False)
+        wait('^lan_code$')
+        time.sleep(1)
+        shell('input','text','OST3:10.0.2.2:'+hashlib.sha256(der).hexdigest()+':'+'a'*32)
+        hide_keyboard()
+        wait('^Подключить ПК$')
+        assert paired.wait(15), 'Missing pinned pairing POST'
+        wait('^Модели$')
+        wait('Сохранён ПК',False)
+        print('Pinned LAN pairing OK',flush=True)
+        https.shutdown()
+
+
 def run():
     install_sample()
     shell('am', 'force-stop', APP)
@@ -181,6 +225,7 @@ with ThreadingHTTPServer(('127.0.0.1',18088), Fixture) as server:
     threading.Thread(target=server.serve_forever,daemon=True).start()
     try:
         run()
+        verify_pairing()
     except Exception:
         screenshot('failure')
         print(shell('logcat','-d','-t','400','AndroidRuntime:E','OnScreenTranslation:W','OST.Screen:I','TextRecognizer:W','MediaProjection:W','*:S').decode(errors='replace'))
