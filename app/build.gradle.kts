@@ -13,11 +13,11 @@ android {
         minSdk = 29
         targetSdk = 34
         manifestPlaceholders["ostAppName"] = "Перевод поверх видео"
-        versionCode = 10
-        versionName = "0.7.0"
+        versionCode = 12
+        versionName = "0.8.0"
         if (providers.gradleProperty("ostPreview").isPresent) {
             applicationId = "io.github.verg1liy.onscreentranslation.preview"
-            versionName = "0.7.0-preview"
+            versionName = "0.8.0-preview"
             manifestPlaceholders["ostAppName"] = "OST Preview"
         }
     }
@@ -33,6 +33,10 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+}
+
+dependencies {
+    implementation("com.google.mlkit:text-recognition:16.0.1")
 }
 
 kotlin {

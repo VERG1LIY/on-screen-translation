@@ -105,7 +105,7 @@ internal const val PLAYBACK_SAMPLE_RATE = SpeechFragmenter.RATE
 
 private class ModelHttpException(val status: Int) : IOException()
 
-private class ModelClient(lan: LanConnection?) {
+internal class ModelClient(lan: LanConnection?) {
     private val pcSockets = lan?.socketFactory()
     @Volatile
     private var pcEndpoint: ModelEndpoint? = null

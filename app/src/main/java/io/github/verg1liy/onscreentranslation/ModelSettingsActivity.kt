@@ -36,6 +36,7 @@ internal data class TranslationSettings(
     val lan: LanConnection? = null,
     val lanPreset: SpeechFragmenter.Preset = SpeechFragmenter.Preset.ORIGINAL
 ) {
+    fun screenReady() = lan != null || translation.isValid()
     fun isValid(): Boolean = lan != null || (speech.isValid() && translation.isValid())
     fun save(context: Context) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
@@ -170,7 +171,7 @@ class ModelSettingsActivity : Activity() {
             }
         }, 16)
 
-        ui.add(apiCard, ui.text("Распознавание речи", 19f, bold = true))
+        ui.add(apiCard, ui.text("Речь · для экрана не требуется", 17f, bold = true))
         val speechAddress = field(apiCard, R.id.speech_address, "URL распознавания", saved.speech.address, uri, "…/v1/audio/transcriptions")
         val speechModel = field(apiCard, R.id.speech_model, "Модель распознавания", saved.speech.model, InputType.TYPE_CLASS_TEXT)
         val speechKey = field(apiCard, R.id.speech_key, "Ключ распознавания", saved.speech.key, secret, "Если нужен")
@@ -182,7 +183,7 @@ class ModelSettingsActivity : Activity() {
             val speech = ModelEndpoint(speechAddress.text.toString().trim(), speechModel.text.toString().trim(), speechKey.text.toString().trim())
             val translation = ModelEndpoint(translationAddress.text.toString().trim(), translationModel.text.toString().trim(), translationKey.text.toString().trim())
             when {
-                !speech.isValid() -> reportInvalid(speechAddress, speechModel, speechKey, speech)
+                !speech.isValid() && listOf(speech.address, speech.key, speech.model).any { it.isNotBlank() } -> reportInvalid(speechAddress, speechModel, speechKey, speech)
                 !translation.isValid() -> reportInvalid(translationAddress, translationModel, translationKey, translation)
                 else -> {
                     TranslationSettings(speech, translation).save(this)
@@ -190,7 +191,7 @@ class ModelSettingsActivity : Activity() {
                 }
             }
         }, 16)
-        select(lanCard, apiCard, tabs, savedInstanceState?.getBoolean("lan_tab") ?: (saved.lan != null || !saved.isValid()))
+        select(lanCard, apiCard, tabs, savedInstanceState?.getBoolean("lan_tab") ?: (saved.lan != null || !saved.screenReady()))
     }
 
     private var lanPreset = SpeechFragmenter.Preset.ORIGINAL

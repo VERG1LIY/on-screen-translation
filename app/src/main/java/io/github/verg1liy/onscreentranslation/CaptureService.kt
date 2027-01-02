@@ -27,6 +27,7 @@ import kotlin.math.sqrt
 
 class CaptureService : Service() {
     private val main = Handler(Looper.getMainLooper())
+    private var scanner: ScreenScanner? = null
     private var overlay: OverlayWindow? = null
     private var projection: MediaProjection? = null
     private var capture: PlaybackMonitor? = null
@@ -40,13 +41,28 @@ class CaptureService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action
-        if (action == STOP || (action != CAPTURE && action != DEMO)) {
+        if (action == STOP || (action != SCREEN && action != CAPTURE && action != DEMO)) {
             endSession()
             return START_NOT_STICKY
         }
         if (isActive) return START_NOT_STICKY
 
         try {
+            if (action == SCREEN) {
+                startForeground(NOTIFICATION_ID, buildNotification("Перевод экрана по нажатию «Ая»"),
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+                check(Settings.canDrawOverlays(this))
+                val manager = getSystemService(MediaProjectionManager::class.java)
+                val session = requireNotNull(manager.getMediaProjection(Activity.RESULT_OK,
+                    requireNotNull(intent?.projectionData())))
+                projection = session
+                session.registerCallback(projectionCallback, main)
+                scanner = ScreenScanner(this, session, ::endSession)
+                scanner?.show()
+                screenActive = true
+                isActive = true
+                return START_NOT_STICKY
+            }
             val demo = action == DEMO
             val translate = !demo && intent?.getBooleanExtra(TRANSLATE, false) == true
             val serviceType = when {
@@ -80,6 +96,7 @@ class CaptureService : Service() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         overlay?.refreshBounds()
+        scanner?.resize()
     }
 
     private fun buildNotification(title: String): Notification {
@@ -166,6 +183,9 @@ class CaptureService : Service() {
         translator = null
         capture?.close()
         capture = null
+        scanner?.close()
+        scanner = null
+        screenActive = false
         projection?.let {
             it.unregisterCallback(projectionCallback)
             it.stop()
@@ -178,6 +198,9 @@ class CaptureService : Service() {
     }
 
     companion object {
+        var screenActive = false
+            private set
+        const val SCREEN = "io.github.verg1liy.onscreentranslation.SCREEN"
         const val CAPTURE = "io.github.verg1liy.onscreentranslation.CAPTURE"
         const val DEMO = "io.github.verg1liy.onscreentranslation.DEMO"
         const val PROJECTION_DATA = "projection_data"
