@@ -1,6 +1,7 @@
 """Speech process. Exiting this process releases Whisper, VAD and all capture threads."""
 from pathlib import Path
 import queue
+import json
 import threading
 from types import SimpleNamespace
 
@@ -42,6 +43,14 @@ def worker(conn, store, cfg, verify, stop):
             except Exception as exc:
                 events.put(("release_error", str(exc)))
 
+        def screen_text(ticket, source):
+            try:
+                with models.completion(source, False) as response:
+                    output = json.loads(response.read(65536))["choices"][0]["message"]["content"]
+            except Exception:
+                output = None
+            events.put(("screen", (ticket, output)))
+
         def run():
             try:
                 serve(args, cfg.ip.strip() or "127.0.0.1", stop,
@@ -68,7 +77,12 @@ def worker(conn, store, cfg, verify, stop):
                     return
                 while conn.poll():
                     command = conn.recv()
-                    if command == "stop":
+                    if isinstance(command, tuple) and command[0] == "screen":
+                        if models and models.model_state()[0] and not stop.is_set():
+                            threading.Thread(target=screen_text, args=command[1:], daemon=True).start()
+                        else:
+                            events.put(("screen", (command[1], None)))
+                    elif command == "stop":
                         stop.set()
                         if overlay:
                             overlay.close()

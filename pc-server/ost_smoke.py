@@ -53,6 +53,45 @@ def verify(app, folder):
             assert (button.cget("state") == "normal") == (state == "on")
         note(f"Translation={translation}, speech={speech}, llama PID={session.translator_pid}")
 
+    def verify_region(label):
+        import tkinter as tk
+        import re
+        region = app.region
+        sample = tk.Toplevel(app.root)
+        sample.overrideredirect(True)
+        sample.geometry("600x250+50+85")
+        sample.attributes("-topmost", True)
+        canvas = tk.Canvas(sample, bg="#f4f6fb", highlightthickness=0)
+        canvas.pack(fill="both", expand=True)
+        canvas.create_text(40, 60, anchor="w", text="More new products",
+                           font=("Segoe UI", 26, "bold"), fill="#1e293b")
+        canvas.create_rectangle(265, 132, 572, 213, fill="#344b66", outline="")
+        canvas.create_text(420, 170, text="Learn more", font=("Segoe UI", 21), fill="white")
+        previous = app.root.clipboard_get()
+        try:
+            app.root.update()
+            time.sleep(.25)
+            ImageGrab.grab((50,85,650,335)).save(folder / "preview-source.png")
+            app.events.put("screen")
+            until(lambda: region.win and region.win.winfo_ismapped())
+            c = region.canvas
+            c.event_generate("<ButtonPress-1>", x=50-region.left,y=85-region.top)
+            c.event_generate("<B1-Motion>", x=650-region.left,y=335-region.top)
+            c.event_generate("<ButtonRelease-1>", x=650-region.left,y=335-region.top)
+            until(lambda: region.frame is not None and not region.task and not region.pending)
+            app.root.update()
+            time.sleep(.3)
+            note("OCR: " + repr(region.cache))
+            ImageGrab.grab((50,85,650,335)).save(folder / ("preview-"+label+".png"))
+            assert len(region.cache) >= 2 and sum(bool(re.search("[А-Яа-яЁё]", t))
+                                                  for t in region.cache.values()) >= 2
+            assert previous == app.root.clipboard_get()
+            c.event_generate("<ButtonPress-1>", x=24,y=24)
+            assert region.win is None
+        finally:
+            region.close()
+            sample.destroy()
+
     note("Main window ready")
     session = app.session
     try:
@@ -66,6 +105,8 @@ def verify(app, folder):
         assert app.root.clipboard_get() == "Two on banana"
         app.recolor(("#586bdb", False))
         screen("chat")
+        verify_region("region")
+        assert "faster_whisper" not in sys.modules
         app.recolor(("#e45126", True))
         screen("light")
         app.source.delete(0, "end")
@@ -107,6 +148,7 @@ def verify(app, folder):
         app.select("settings")
         app.select("voice")
         screen("paused")
+        verify_region("region-voice")
         verify_lamps("on", "off")
         app.recolor(("#586bdb", True))
         app.power.invoke()

@@ -192,7 +192,9 @@ class Session:
                 break
             if self.stopping:
                 continue
-            if kind == "models":
+            if kind == "screen":
+                self.notify(kind, data)
+            elif kind == "models":
                 self.voice_state(data)
             elif kind == "release_error":
                 self.unloading = None

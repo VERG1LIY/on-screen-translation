@@ -13,6 +13,7 @@ import customtkinter as ui
 from PIL import Image, ImageDraw
 from logo import brand_image
 from ost_session import Session
+from ost_region import Region
 import ost_palette
 
 def set_palette(accent, light):
@@ -133,7 +134,7 @@ class Interface:
         button(side, "Выход", self.exit, width=159).pack(side="bottom", padx=14, pady=(6, 12))
         self.tray_button = button(side, "В трей", self.hide, width=159, state="disabled")
         self.tray_button.pack(side="bottom")
-        label(side, "Windows   /   0.7.1", DIM, 12).pack(side="bottom", pady=8)
+        label(side, "Windows   /   0.8.0", DIM, 12).pack(side="bottom", pady=8)
         main = panel(root)
         main.pack(fill="both", expand=True, padx=20, pady=(12, 14))
         self.heading = label(main, "", size=33, bold=True)
@@ -153,6 +154,7 @@ class Interface:
         self.make_voice(self.pages["voice"])
         self.make_settings(self.pages["settings"])
         self.session = Session(root, store, self.notify)
+        self.region = Region(self)
         root.protocol("WM_DELETE_WINDOW", self.hide)
         if not check:
             self.start_tray()
@@ -395,7 +397,11 @@ class Interface:
             self.state.set("Код скопирован")
 
     def notify(self, kind, value):
-        if kind == "lights":
+        if kind == "screen":
+            self.region.reply(value)
+        elif kind == "lights":
+            if value["translation"] != "on":
+                self.region.close()
             for key, state in value.items():
                 self.lamps[key].configure(image=self.lamp_images[state],
                                           state="normal" if state == "on" else "disabled")
@@ -447,7 +453,8 @@ class Interface:
         import pystray
         events = self.events
         self.tray = pystray.Icon("OST", brand_image(64), "OST", pystray.Menu(
-            pystray.MenuItem("Открыть", lambda: events.put("open"), default=True),
+            pystray.MenuItem("Перевести область", lambda: events.put("screen"), default=True),
+            pystray.MenuItem("Открыть", lambda: events.put("open")),
             pystray.MenuItem("Чат CS2", lambda: events.put("chat")),
             pystray.MenuItem("Субтитры", lambda: events.put("voice")),
             pystray.MenuItem("Выход", lambda: events.put("exit"))))
@@ -469,6 +476,9 @@ class Interface:
             if event == "exit":
                 self.exit()
                 return
+            if event == "screen":
+                self.region.begin()
+                continue
             if event == "tray":
                 self.tray_ok = True
                 self.tray_button.configure(state="normal")
@@ -492,6 +502,7 @@ class Interface:
     def exit(self):
         if not self.closing:
             self.closing = True
+            self.region.close()
             if self.tray_ok:
                 self.tray.stop()
             self.session.close()
